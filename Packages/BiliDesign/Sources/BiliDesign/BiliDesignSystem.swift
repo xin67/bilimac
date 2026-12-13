@@ -1,0 +1,703 @@
+import AppKit
+import SwiftUI
+
+/// Brand & semantic color tokens aligned with macOS 26/27 Liquid Glass HIG and LiLite neutral tones.
+public enum BiliPalette {
+    /// Primary brand accent — reserve for primary CTAs, active states, and VIP badges.
+    public static let biliPink = Color(red: 0.984, green: 0.447, blue: 0.600)
+    public static let biliPinkSoft = Color(red: 0.984, green: 0.447, blue: 0.600).opacity(0.14)
+    /// Warm orange accent for followed/reason badges and featured highlights.
+    public static let warmAccent = Color(red: 0.98, green: 0.42, blue: 0.27)
+    public static let warmAccentSoft = Color(red: 0.98, green: 0.42, blue: 0.27).opacity(0.14)
+
+    public static let hairline = Color.primary.opacity(0.08)
+    public static let hairlineHover = Color.primary.opacity(0.15)
+    public static let highContrastBorder = Color.primary.opacity(0.38)
+    public static let subtleFill = Color.primary.opacity(0.045)
+    public static let subtleFillHover = Color.primary.opacity(0.085)
+
+    /// Adaptive neutral surface & typography tones (day / night).
+    public static let ga1 = adaptiveColor(light: 0xF6F7F8, dark: 0x1E2022)
+    public static let ga2 = adaptiveColor(light: 0xE3E5E7, dark: 0x2F3134)
+    public static let ga5 = adaptiveColor(light: 0x9499A0, dark: 0x757A81)
+    public static let ga7 = adaptiveColor(light: 0x61666D, dark: 0xA2A7AE)
+    public static let text1 = adaptiveColor(light: 0x18191C, dark: 0xE7E9EB)
+    public static let vipName = adaptiveColor(light: 0xFB7299, dark: 0xD44E7D)
+
+    private static func adaptiveColor(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+            let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+            let b = CGFloat(hex & 0xFF) / 255.0
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+        })
+    }
+}
+
+/// macOS System Settings-style glossy colored rounded-square icon badge.
+/// Intended for SettingsView sidebar categories; main app sidebar uses clean native SF Symbols.
+public struct BiliIconTile: View {
+    public let systemImage: String
+    public let color: Color
+    public var size: CGFloat
+    public var iconSize: CGFloat?
+
+    public init(
+        systemImage: String,
+        color: Color,
+        size: CGFloat = 24,
+        iconSize: CGFloat? = nil
+    ) {
+        self.systemImage = systemImage
+        self.color = color
+        self.size = size
+        self.iconSize = iconSize
+    }
+
+    public var body: some View {
+        let resolvedIconSize = iconSize ?? (size * 0.54)
+        let cornerRadius = size * 0.27
+        Image(systemName: systemImage)
+            .font(.system(size: resolvedIconSize, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background {
+                ZStack {
+                    color
+                    LinearGradient(
+                        colors: [.white.opacity(0.24), .clear, .black.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            }
+    }
+}
+
+/// Lightweight native content-layer card surface using system control background & hairline border.
+/// Avoids per-card offscreen shadow compositing and hover animations for smooth 60/120fps scrolling.
+private struct BiliCardSurfaceModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let isHovered: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let highContrast = colorSchemeContrast == .increased
+        let fillOpacity: Double = {
+            if colorScheme == .dark {
+                return isHovered ? 0.68 : 0.52
+            } else {
+                return isHovered ? 0.96 : 0.84
+            }
+        }()
+        let borderColor: Color = {
+            if highContrast {
+                return BiliPalette.highContrastBorder
+            }
+            if colorScheme == .dark {
+                return isHovered ? Color.white.opacity(0.15) : Color.white.opacity(0.07)
+            }
+            return isHovered ? BiliPalette.hairlineHover : Color.black.opacity(0.06)
+        }()
+
+        content
+            .background(
+                Color(nsColor: .controlBackgroundColor).opacity(fillOpacity),
+                in: shape
+            )
+            .overlay {
+                shape
+                    .strokeBorder(borderColor, lineWidth: highContrast ? 1.0 : 0.65)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+/// Pure floating Liquid Glass surface for overlays and floating chrome only (never for scroll content).
+private struct BiliFloatingGlassModifier: ViewModifier {
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content.biliGlass(.regular, in: shape)
+    }
+}
+
+public extension View {
+    func biliCardSurface(
+        cornerRadius: CGFloat = BiliRadius.card,
+        isHovered: Bool = false
+    ) -> some View {
+        modifier(BiliCardSurfaceModifier(cornerRadius: cornerRadius, isHovered: isHovered))
+    }
+
+    func biliFloatingGlass(cornerRadius: CGFloat = BiliRadius.panel) -> some View {
+        modifier(BiliFloatingGlassModifier(cornerRadius: cornerRadius))
+    }
+
+    @available(*, deprecated, renamed: "biliCardSurface(cornerRadius:isHovered:)", message: "Content surfaces must use biliCardSurface; floating overlays should use biliFloatingGlass.")
+    func biliGlassPanel(cornerRadius: CGFloat = BiliRadius.card) -> some View {
+        modifier(BiliCardSurfaceModifier(cornerRadius: cornerRadius, isHovered: false))
+    }
+}
+
+/// Clean macOS 26/27 sheet header: title on left, circular glass close button on right.
+public struct BiliSheetHeader: View {
+    public let title: String
+    public var subtitle: String?
+    public let onClose: () -> Void
+
+    public init(title: String, subtitle: String? = nil, onClose: @escaping () -> Void) {
+        self.title = title
+        self.subtitle = subtitle
+        self.onClose = onClose
+    }
+
+    public var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .biliFont(.sectionTitle)
+                    .foregroundStyle(.primary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .biliFont(.meta)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            closeButton
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 13)
+    }
+
+    @ViewBuilder
+    private var closeButton: some View {
+        if #available(macOS 26, *) {
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("关闭")
+            .help("关闭")
+        } else {
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(BiliPalette.subtleFill, in: Circle())
+                    .overlay {
+                        Circle()
+                            .strokeBorder(BiliPalette.hairline, lineWidth: 0.6)
+                    }
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("关闭")
+            .help("关闭")
+        }
+    }
+}
+
+/// Grouped card container for sheets and inspector panels.
+public struct BiliPanelGroup<Content: View>: View {
+    public let title: String?
+    private let content: () -> Content
+
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    public init(_ title: String? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    public var body: some View {
+        let highContrast = colorSchemeContrast == .increased
+        VStack(alignment: .leading, spacing: 6) {
+            if let title, !title.isEmpty {
+                Text(title)
+                    .biliFont(.meta)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+            }
+            VStack(spacing: 0) {
+                content()
+            }
+            .background(
+                Color(nsColor: .controlBackgroundColor).opacity(0.62),
+                in: RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous)
+                    .strokeBorder(
+                        highContrast ? BiliPalette.highContrastBorder : BiliPalette.hairline,
+                        lineWidth: highContrast ? 1.0 : 0.65
+                    )
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// Subtle inset hairline divider inside `BiliPanelGroup`.
+public struct BiliPanelDivider: View {
+    public init() {}
+
+    public var body: some View {
+        Rectangle()
+            .fill(BiliPalette.hairline)
+            .frame(height: 0.65)
+            .padding(.leading, 44)
+            .padding(.trailing, 12)
+    }
+}
+
+/// Uniform full-width interactive row for player/settings sheets.
+public struct BiliSheetActionRow: View {
+    public let icon: String
+    public var iconColor: Color
+    public let title: String
+    public var subtitle: String?
+    public var valueText: String?
+    public var isDestructive: Bool
+    public var showChevron: Bool
+    public let action: () -> Void
+
+    @State private var isHovered = false
+
+    public init(
+        icon: String,
+        iconColor: Color = .secondary,
+        title: String,
+        subtitle: String? = nil,
+        valueText: String? = nil,
+        isDestructive: Bool = false,
+        showChevron: Bool = true,
+        action: @escaping () -> Void
+    ) {
+        self.icon = icon
+        self.iconColor = iconColor
+        self.title = title
+        self.subtitle = subtitle
+        self.valueText = valueText
+        self.isDestructive = isDestructive
+        self.showChevron = showChevron
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(isDestructive ? Color.red : iconColor)
+                    .frame(width: 22, alignment: .center)
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(title)
+                        .biliFont(.rowTitle)
+                        .foregroundStyle(isDestructive ? Color.red : Color.primary)
+                        .lineLimit(1)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .biliFont(.meta)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                if let valueText, !valueText.isEmpty {
+                    Text(valueText)
+                        .biliFont(.metric)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(minHeight: 40)
+            .background(isHovered ? BiliPalette.subtleFillHover : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+}
+
+/// Full-width picker row: icon + title on left, crisp capsule Menu on trailing edge.
+/// Prevents macOS SwiftUI `Menu` from collapsing into a narrow centered pill.
+public struct BiliSheetMenuRow<MenuContent: View>: View {
+    public let icon: String
+    public var iconColor: Color
+    public let title: String
+    public var subtitle: String?
+    public let currentValue: String
+    private let menuContent: () -> MenuContent
+
+    @State private var isHovered = false
+
+    public init(
+        icon: String,
+        iconColor: Color = .secondary,
+        title: String,
+        subtitle: String? = nil,
+        currentValue: String,
+        @ViewBuilder menuContent: @escaping () -> MenuContent
+    ) {
+        self.icon = icon
+        self.iconColor = iconColor
+        self.title = title
+        self.subtitle = subtitle
+        self.currentValue = currentValue
+        self.menuContent = menuContent
+    }
+
+    public var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(iconColor)
+                .frame(width: 22, alignment: .center)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .biliFont(.rowTitle)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .biliFont(.meta)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Menu {
+                menuContent()
+            } label: {
+                HStack(spacing: 4) {
+                    Text(currentValue)
+                        .biliFont(.controlLabel)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(BiliPalette.subtleFill, in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(BiliPalette.hairline, lineWidth: 0.6)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minHeight: 40)
+        .background(isHovered ? BiliPalette.subtleFillHover : Color.clear)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+}
+
+/// Stacked slider row: title on left, monospaced live value on right, slider below.
+public struct BiliSliderRow: View {
+    public let title: String
+    @Binding public var value: Double
+    public let range: ClosedRange<Double>
+    public var step: Double?
+    public let format: (Double) -> String
+
+    public init(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double? = nil,
+        format: @escaping (Double) -> String
+    ) {
+        self.title = title
+        self._value = value
+        self.range = range
+        self.step = step
+        self.format = format
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .biliFont(.rowTitle)
+                Spacer(minLength: 8)
+                Text(format(value))
+                    .biliFont(.metric)
+                    .foregroundStyle(.secondary)
+            }
+            if let step {
+                Slider(value: $value, in: range, step: step)
+            } else {
+                Slider(value: $value, in: range)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - LiLite-Inspired Lightweight Navigation & Micro-Interaction Primitives
+
+/// Descriptor for tab/chip bar items.
+public struct BiliTabOption<Selection: Hashable & Sendable>: Identifiable, Sendable {
+    public let id: Selection
+    public let title: String
+    public let badge: String?
+
+    public init(id: Selection, title: String, badge: String? = nil) {
+        self.id = id
+        self.title = title
+        self.badge = badge
+    }
+}
+
+/// Native macOS segmented tab bar backed by Apple's `Picker(.segmented)` (`NSSegmentedControl`).
+public struct BiliUnderlineTabBar<Selection: Hashable & Sendable>: View {
+    public let options: [BiliTabOption<Selection>]
+    @Binding public var selection: Selection
+    public var showBottomHairline: Bool
+    public var horizontalPadding: CGFloat
+
+    public init(
+        options: [BiliTabOption<Selection>],
+        selection: Binding<Selection>,
+        showBottomHairline: Bool = true,
+        horizontalPadding: CGFloat = 14
+    ) {
+        self.options = options
+        self._selection = selection
+        self.showBottomHairline = showBottomHairline
+        self.horizontalPadding = horizontalPadding
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $selection) {
+                ForEach(options) { option in
+                    if let badge = option.badge, !badge.isEmpty {
+                        Text("\(option.title) \(badge)").tag(option.id)
+                    } else {
+                        Text(option.title).tag(option.id)
+                    }
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, 8)
+
+            if showBottomHairline {
+                Divider()
+            }
+        }
+    }
+}
+
+/// macOS 26/27 Liquid Glass capsule filter bar replacing legacy rectangular segmented controls in content areas.
+public struct BiliFilterChipBar<Selection: Hashable & Sendable>: View {
+    public let options: [BiliTabOption<Selection>]
+    @Binding public var selection: Selection
+    public var fullWidth: Bool
+    public var useGlass: Bool
+
+    @Namespace private var selectionNamespace
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(
+        options: [BiliTabOption<Selection>],
+        selection: Binding<Selection>,
+        fullWidth: Bool = false,
+        useGlass: Bool = true
+    ) {
+        self.options = options
+        self._selection = selection
+        self.fullWidth = fullWidth
+        self.useGlass = useGlass
+    }
+
+    public var body: some View {
+        let content = HStack(spacing: 2) {
+            ForEach(options) { option in
+                let isSelected = option.id == selection
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        selection = option.id
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(option.title)
+                            .biliFont(.controlLabel)
+                            .fontWeight(isSelected ? .semibold : .regular)
+                        if let badge = option.badge, !badge.isEmpty {
+                            Text(badge)
+                                .biliFont(.metric)
+                                .foregroundStyle(isSelected ? Color.primary.opacity(0.75) : Color.secondary)
+                        }
+                    }
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5.5)
+                    .frame(maxWidth: fullWidth ? .infinity : nil)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(
+                                    colorScheme == .dark
+                                        ? Color.white.opacity(0.16)
+                                        : Color.white.opacity(0.88)
+                                )
+                                .shadow(
+                                    color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.08),
+                                    radius: 2.5,
+                                    y: 1
+                                )
+                                .matchedGeometryEffect(id: "biliFilterSelection", in: selectionNamespace)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+
+        if useGlass {
+            content
+                .biliGlass(.regular, in: Capsule(), interactive: true)
+        } else {
+            content
+                .background(BiliPalette.subtleFill, in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(BiliPalette.hairline, lineWidth: 0.65)
+                        .allowsHitTesting(false)
+                }
+        }
+    }
+}
+
+/// macOS 26/27 capsule search field replacing legacy `.textFieldStyle(.roundedBorder)`.
+public struct BiliCapsuleSearchField: View {
+    public let placeholder: String
+    @Binding public var text: String
+    public var onSubmit: (() -> Void)?
+
+    public init(
+        _ placeholder: String,
+        text: Binding<String>,
+        onSubmit: (() -> Void)? = nil
+    ) {
+        self.placeholder = placeholder
+        self._text = text
+        self.onSubmit = onSubmit
+    }
+
+    public var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .biliFont(.controlLabel)
+                .onSubmit {
+                    onSubmit?()
+                }
+
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("清空")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5.5)
+        .background(BiliPalette.subtleFill, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(BiliPalette.hairline, lineWidth: 0.7)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// Lightweight conditional disclosure container without `GeometryReader` or `PreferenceKey` layout loops.
+public struct BiliHeightReveal<Content: View>: View {
+    public let isOpen: Bool
+    private let content: () -> Content
+
+    public init(isOpen: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.isOpen = isOpen
+        self.content = content
+    }
+
+    public var body: some View {
+        if isOpen {
+            content()
+        }
+    }
+}
+
+/// Lightweight press button style without spring scale animation overhead.
+public struct BiliActionPressStyle: ButtonStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.72 : 1.0)
+    }
+}
+
+public extension View {
+    /// Lightweight pass-through replacing heavy `keyframeAnimator` pop graphs.
+    func biliActionPop(isActive: Bool) -> some View {
+        self
+    }
+}

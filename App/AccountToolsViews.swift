@@ -1,0 +1,661 @@
+import AppKit
+import CoreImage.CIFilterBuiltins
+import Observation
+import SwiftUI
+import BiliAPI
+import BiliDesign
+
+// MARK: - 账号中心（关注/粉丝/勋章墙/硬币经验登录日志）
+
+enum AccountCenterTab: String, CaseIterable, Identifiable, Sendable {
+    case followings = "关注"
+    case followers = "粉丝"
+    case medals = "粉丝勋章"
+    case coinExp = "硬币与经验"
+    case loginLogs = "登录日志"
+    case loginDevices = "登录设备"
+    case blacklist = "黑名单"
+    case spacePrivacy = "空间隐私"
+    case multiAccount = "多账号"
+
+    var id: String { rawValue }
+}
+
+@MainActor
+@Observable
+final class AccountCenterViewModel {
+    let service: AccountToolsService
+
+    var activeTab: AccountCenterTab = .followings
+    var searchKeyword = ""
+    var followOrder: FollowRelationOrder = .recent
+    var isServerSearching = false
+
+    var followings: [RelationUserItem] = []
+    var followers: [RelationUserItem] = []
+    var medals: [FansMedalItem] = []
+    var coinLogs: [AccountLogEntry] = []
+    var expLogs: [AccountLogEntry] = []
+    var loginLogs: [LoginLogEntry] = []
+
+    var logSubMode = 0 // 0: coin, 1: exp
+    var isLoading = false
+    var errorMessage: String?
+    private var requestGeneration = 0
+    private var loadedTabs: Set<AccountCenterTab> = []
+    private var loadedMid: Int64 = 0
+
+    init(service: AccountToolsService) {
+        self.service = service
+    }
+
+    var filteredFollowings: [RelationUserItem] {
+        filterUsers(followings)
+    }
+
+    var filteredFollowers: [RelationUserItem] {
+        filterUsers(followers)
+    }
+
+    private func filterUsers(_ list: [RelationUserItem]) -> [RelationUserItem] {
+        let kw = searchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !kw.isEmpty else { return list }
+        return list.filter {
+            $0.uname.localizedCaseInsensitiveContains(kw) || $0.sign.localizedCaseInsensitiveContains(kw)
+        }
+    }
+
+    func performServerFollowSearch(mid: Int64) async {
+        let kw = searchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mid > 0 else { return }
+        if kw.isEmpty {
+            await loadActiveTab(mid: mid)
+            return
+        }
+        isServerSearching = true
+        defer { isServerSearching = false }
+        do {
+            let page = try await service.searchFollowings(mid: mid, keyword: kw, page: 1, pageSize: 50)
+            followings = page.items
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadActiveTabIfNeeded(mid: Int64) async {
+        guard mid > 0 else { return }
+        if loadedMid != mid {
+            loadedMid = mid
+            loadedTabs.removeAll()
+        }
+        guard !loadedTabs.contains(activeTab), !isLoading else { return }
+        await loadActiveTab(mid: mid)
+    }
+
+    func loadActiveTab(mid: Int64) async {
+        guard mid > 0 else { return }
+        loadedMid = mid
+        requestGeneration += 1
+        let gen = requestGeneration
+        let targetTab = activeTab
+        isLoading = true
+        errorMessage = nil
+        defer {
+            if gen == requestGeneration {
+                isLoading = false
+            }
+        }
+
+        do {
+            switch targetTab {
+            case .followings:
+                let page = try await service.fetchFollowings(mid: mid, page: 1, pageSize: 50, order: followOrder)
+                guard gen == requestGeneration else { return }
+                followings = page.items
+            case .followers:
+                let page = try await service.fetchFollowers(mid: mid, page: 1, pageSize: 50)
+                guard gen == requestGeneration else { return }
+                followers = page.items
+            case .medals:
+                let fetched = try await service.fetchFansMedals(page: 1, pageSize: 50)
+                guard gen == requestGeneration else { return }
+                medals = fetched
+            case .coinExp:
+                async let coins = service.fetchCoinLogs()
+                async let exps = service.fetchExpLogs()
+                let fetchedCoins = (try? await coins) ?? []
+                let fetchedExps = (try? await exps) ?? []
+                guard gen == requestGeneration else { return }
+                coinLogs = fetchedCoins
+                expLogs = fetchedExps
+            case .loginLogs:
+                let fetched = try await service.fetchLoginLogs()
+                guard gen == requestGeneration else { return }
+                loginLogs = fetched
+            case .loginDevices, .blacklist, .spacePrivacy, .multiAccount:
+                break
+            }
+            loadedTabs.insert(targetTab)
+        } catch {
+            guard gen == requestGeneration else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct AccountCenterScreen: View {
+    @Bindable var viewModel: AccountCenterViewModel
+    let userMid: Int64?
+    var currentUser: NavUserInfo? = nil
+    let onRequestLogin: () -> Void
+    var isActiveTab: Bool = true
+    @State private var isShowingFollowTagManager = false
+    @State private var didCopyUID = false
+
+    var body: some View {
+        Group {
+            if let mid = userMid, mid > 0 {
+                VStack(spacing: 0) {
+                    if let user = currentUser, user.isLogin {
+                        HStack(spacing: BiliSpacing.md) {
+                            BiliAvatarView(urlString: user.face, size: 52)
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 6) {
+                                    Text(user.uname.isEmpty ? "已登录账号" : user.uname)
+                                        .biliFont(.sectionTitle)
+                                    if user.level > 0 {
+                                        Text("Lv.\(user.level)")
+                                            .biliFont(.badge)
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.accentColor, in: Capsule())
+                                    }
+                                    if user.vipStatus > 0 {
+                                        Text("大会员")
+                                            .biliFont(.badge)
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 1.5)
+                                            .background(BiliPalette.biliPink, in: Capsule())
+                                    }
+                                }
+                                HStack(spacing: 12) {
+                                    Text("UID \(String(user.mid))")
+                                        .biliFont(.technicalCode)
+                                        .foregroundStyle(.secondary)
+                                    if user.money > 0 {
+                                        Label(String(format: "%.1f 硬币", user.money), systemImage: "bitcoinsign.circle")
+                                            .biliFont(.metric)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            Spacer()
+
+                            HStack(spacing: 8) {
+                                NavigationLink(
+                                    value: UserSpaceRoute(
+                                        mid: user.mid,
+                                        name: user.uname,
+                                        face: user.face
+                                    )
+                                ) {
+                                    Label("个人空间", systemImage: "person.crop.circle")
+                                }
+                                .biliGlassButton()
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(String(user.mid), forType: .string)
+                                    didCopyUID = true
+                                    Task {
+                                        try? await Task.sleep(for: .seconds(1.8))
+                                        didCopyUID = false
+                                    }
+                                } label: {
+                                    Label(didCopyUID ? "已复制 UID" : "复制 UID", systemImage: didCopyUID ? "checkmark" : "doc.on.doc")
+                                }
+                                .biliGlassButton()
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.horizontal, BiliSpacing.md)
+                        .padding(.vertical, 12)
+                        .biliCardSurface(cornerRadius: BiliRadius.card)
+                        .padding(.horizontal, BiliSpacing.md)
+                        .padding(.top, BiliSpacing.md)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        BiliFilterChipBar(
+                            options: AccountCenterTab.allCases.map { BiliTabOption(id: $0, title: $0.rawValue) },
+                            selection: $viewModel.activeTab
+                        )
+                        .onChange(of: viewModel.activeTab) { _, _ in
+                            Task { await viewModel.loadActiveTabIfNeeded(mid: mid) }
+                        }
+                        .padding(.horizontal, BiliSpacing.md)
+                        .padding(.vertical, 10)
+                    }
+
+                    if viewModel.activeTab == .followings || viewModel.activeTab == .followers {
+                        HStack(spacing: BiliSpacing.sm) {
+                            BiliCapsuleSearchField(
+                                "搜索用户昵称或签名（回车服务端搜索）…",
+                                text: $viewModel.searchKeyword,
+                                onSubmit: {
+                                    if viewModel.activeTab == .followings {
+                                        Task { await viewModel.performServerFollowSearch(mid: mid) }
+                                    }
+                                }
+                            )
+                            .frame(maxWidth: 280)
+
+                            if viewModel.activeTab == .followings {
+                                BiliFilterChipBar(
+                                    options: FollowRelationOrder.allCases.map { BiliTabOption(id: $0, title: $0.displayName) },
+                                    selection: $viewModel.followOrder
+                                )
+                                .onChange(of: viewModel.followOrder) { _, _ in
+                                    Task { await viewModel.loadActiveTab(mid: mid) }
+                                }
+
+                                Button {
+                                    isShowingFollowTagManager = true
+                                } label: {
+                                    Label("管理分组", systemImage: "folder.badge.gearshape")
+                                }
+                                .biliGlassButton()
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, BiliSpacing.md)
+                        .padding(.bottom, 10)
+                    }
+
+                    Divider()
+
+                    contentBody(mid: mid)
+                }
+                .sheet(isPresented: $isShowingFollowTagManager) {
+                    FollowTagManagerSheetView(
+                        accountToolsService: viewModel.service,
+                        spaceService: SpaceService(client: viewModel.service.client)
+                    )
+                }
+                .task(id: mid) {
+                    await viewModel.loadActiveTabIfNeeded(mid: mid)
+                }
+            } else {
+                LoginRequiredPlaceholderView(
+                    title: "登录查看账号中心",
+                    subtitle: "登录后可查看你的关注/粉丝列表、粉丝勋章墙、黑名单、登录设备、空间隐私与多账号分流。",
+                    onLogin: onRequestLogin
+                )
+            }
+        }
+        .toolbar {
+            if isActiveTab, let mid = userMid, mid > 0 {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await viewModel.loadActiveTab(mid: mid) }
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(viewModel.isLoading)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func contentBody(mid: Int64) -> some View {
+        switch viewModel.activeTab {
+        case .loginDevices:
+            LoginDevicesView(service: viewModel.service)
+        case .blacklist:
+            BlacklistManagerView(service: viewModel.service)
+        case .spacePrivacy:
+            SpacePrivacySettingsView(service: viewModel.service, mid: mid)
+        case .multiAccount:
+            MultiAccountManagerView(
+                client: viewModel.service.client,
+                onRequestLogin: onRequestLogin,
+                onMainAccountChanged: {
+                    Task { await viewModel.loadActiveTab(mid: mid) }
+                }
+            )
+        default:
+            if viewModel.isLoading {
+                VStack(spacing: BiliSpacing.sm) {
+                    ProgressView()
+                    Text("正在加载\(viewModel.activeTab.rawValue)…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = viewModel.errorMessage {
+                VStack(spacing: BiliSpacing.md) {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("重试") { Task { await viewModel.loadActiveTab(mid: mid) } }
+                        .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                switch viewModel.activeTab {
+                case .followings:
+                    relationUsersGrid(viewModel.filteredFollowings, emptyTitle: "暂无关注列表")
+                case .followers:
+                    relationUsersGrid(viewModel.filteredFollowers, emptyTitle: "暂无粉丝列表")
+                case .medals:
+                    medalsView
+                case .coinExp:
+                    coinExpView
+                case .loginLogs:
+                    loginLogsView
+                case .loginDevices, .blacklist, .spacePrivacy, .multiAccount:
+                    EmptyView()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func relationUsersGrid(_ users: [RelationUserItem], emptyTitle: String) -> some View {
+        if users.isEmpty {
+            ContentUnavailableView(emptyTitle, systemImage: "person.2")
+        } else {
+            ScrollView {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 260, maximum: 380), spacing: BiliSpacing.md)],
+                    spacing: BiliSpacing.md
+                ) {
+                    ForEach(users) { user in
+                        NavigationLink(value: user.toSpaceRoute()) {
+                            HStack(spacing: BiliSpacing.md) {
+                                BiliAvatarView(urlString: user.face, size: 44)
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(user.uname)
+                                            .font(.subheadline.weight(.semibold))
+                                            .lineLimit(1)
+                                        if user.isMutual {
+                                            Text("互相关注")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                        }
+                                    }
+                                    if !user.sign.isEmpty {
+                                        Text(user.sign)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(10)
+                            .biliCardSurface(cornerRadius: BiliRadius.card)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(BiliSpacing.md)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var medalsView: some View {
+        if viewModel.medals.isEmpty {
+            ContentUnavailableView("暂无粉丝勋章", systemImage: "medal")
+        } else {
+            ScrollView {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: BiliSpacing.md)],
+                    spacing: BiliSpacing.md
+                ) {
+                    ForEach(viewModel.medals) { medal in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("\(medal.medalName) Lv.\(medal.level)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(medal.isLighted ? Color.accentColor : Color.secondary)
+                                Spacer()
+                                Text(medal.isLighted ? "已点亮" : "未点亮")
+                                    .font(.caption2)
+                                    .foregroundStyle(medal.isLighted ? .green : .secondary)
+                            }
+                            Text("主播：\(medal.targetName)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if medal.nextIntimacy > 0 {
+                                ProgressView(
+                                    value: min(Double(medal.intimacy), Double(medal.nextIntimacy)),
+                                    total: Double(medal.nextIntimacy)
+                                )
+                                Text("亲密度 \(medal.intimacy) / \(medal.nextIntimacy)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .padding(12)
+                        .biliCardSurface(cornerRadius: BiliRadius.card)
+                    }
+                }
+                .padding(BiliSpacing.md)
+            }
+        }
+    }
+
+    private var coinExpView: some View {
+        VStack(spacing: 0) {
+            BiliFilterChipBar(
+                options: [
+                    BiliTabOption(id: 0, title: "硬币记录（\(viewModel.coinLogs.count)）"),
+                    BiliTabOption(id: 1, title: "经验记录（\(viewModel.expLogs.count)）"),
+                ],
+                selection: $viewModel.logSubMode
+            )
+            .padding(BiliSpacing.sm)
+
+            let entries = viewModel.logSubMode == 0 ? viewModel.coinLogs : viewModel.expLogs
+            if entries.isEmpty {
+                ContentUnavailableView("暂无变动记录", systemImage: "list.bullet.rectangle")
+            } else {
+                List(entries) { entry in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.reason.isEmpty ? "系统变动" : entry.reason)
+                                .font(.subheadline)
+                            Text(entry.time)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(entry.deltaText)
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(entry.deltaText.hasPrefix("+") ? Color.green : Color.orange)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var loginLogsView: some View {
+        if viewModel.loginLogs.isEmpty {
+            ContentUnavailableView("暂无近期登录记录", systemImage: "desktopcomputer")
+        } else {
+            List(viewModel.loginLogs) { log in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(log.deviceType) · \(log.geo.isEmpty ? "未知归属地" : log.geo)")
+                            .font(.subheadline.weight(.medium))
+                        Text("IP：\(log.ip)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(log.time)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 分享与海报保存面板
+
+struct SharePosterSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: VideoCardItem
+
+    @State private var statusText: String?
+
+    private var videoURLString: String {
+        "\(BiliHost.web)/video/\(item.bvid)"
+    }
+
+    var body: some View {
+        VStack(spacing: BiliSpacing.md) {
+            BiliSheetHeader(
+                title: "分享与海报",
+                onClose: { dismiss() }
+            )
+
+            posterCard
+
+            HStack(spacing: BiliSpacing.sm) {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(videoURLString, forType: .string)
+                    statusText = "已复制视频链接"
+                } label: {
+                    Label("复制链接", systemImage: "link")
+                }
+                .biliGlassButton()
+                .buttonBorderShape(.capsule)
+
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(item.bvid, forType: .string)
+                    statusText = "已复制 \(item.bvid)"
+                } label: {
+                    Label("复制 BV 号", systemImage: "doc.on.doc")
+                }
+                .biliGlassButton()
+                .buttonBorderShape(.capsule)
+
+                Button {
+                    exportPosterPNG()
+                } label: {
+                    Label("保存海报 PNG", systemImage: "photo.badge.arrow.down")
+                }
+                .biliGlassButton(prominent: true)
+                .buttonBorderShape(.capsule)
+            }
+
+            if let statusText {
+                Text(statusText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(BiliSpacing.lg)
+        .frame(width: 440)
+    }
+
+    private var posterCard: some View {
+        VStack(alignment: .leading, spacing: BiliSpacing.md) {
+            BiliCachedImage(urlString: item.pic)
+                .frame(height: 180)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous))
+
+            Text(item.title)
+                .font(.headline)
+                .lineLimit(2)
+
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("UP 主：\(item.owner.name.isEmpty ? "Bilibili" : item.owner.name)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(item.bvid)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                    Text("来自 BiliMac 分享")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                if let qr = makeQRImage(from: videoURLString) {
+                    Image(nsImage: qr)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+        }
+        .padding(BiliSpacing.md)
+        .background(
+            Color(nsColor: .windowBackgroundColor),
+            in: RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+        }
+    }
+
+    private func exportPosterPNG() {
+        let renderer = ImageRenderer(content: posterCard.frame(width: 380))
+        renderer.scale = 2.0
+        guard let nsImage = renderer.nsImage,
+              let tiff = nsImage.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else {
+            statusText = "渲染海报失败"
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "\(item.bvid)_poster.png"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try png.write(to: url)
+                statusText = "海报已保存至 \(url.lastPathComponent)"
+            } catch {
+                statusText = "保存失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func makeQRImage(from string: String) -> NSImage? {
+        let context = CIContext()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(string.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 6, y: 6))
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: 144, height: 144))
+    }
+}

@@ -1,0 +1,23 @@
+# Swift / Xcode build & cache artifacts
+.build/
+Packages/*/.build/
+.swiftpm/
+DerivedData/
+*.xcarchive
+*.dSYM/
+*.dmg
+
+# Local packaged app output
+dist/
+
+# Large third-party media binaries
+Packages/BiliMedia/Vendor/
+*.xcframework/
+*.a
+*.dylib
+
+# macOS & temporary files
+.DS_Store
+*.log
+*.swp
+*~

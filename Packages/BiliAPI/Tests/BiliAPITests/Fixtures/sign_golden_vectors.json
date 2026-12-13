@@ -1,0 +1,27 @@
+{
+  "wbi": {
+    "img_key": "7cd084941338484aae1ad9425b84077c",
+    "sub_key": "4932caff0ff746eab6f01bf08b70ac45",
+    "expected_mixin_key": "ea1db124af3c7062474693fa704f4ff8",
+    "input_params": {
+      "foo": "114",
+      "bar": "514",
+      "zab": "1919810!"
+    },
+    "wts": 1702200000,
+    "expected_query": "bar=514&foo=114&wts=1702200000&zab=1919810",
+    "expected_w_rid": "8eeac59f63878ec80b727fa0847f36c8"
+  },
+  "app_sign": {
+    "appkey": "dfca71928277209b",
+    "appsec": "b5475a8825547a4fc26c7d518eaaa02e",
+    "input_params": {
+      "local_id": "0",
+      "mobi_app": "android_hd",
+      "platform": "android"
+    },
+    "ts": 1702200000,
+    "expected_query": "appkey=dfca71928277209b&local_id=0&mobi_app=android_hd&platform=android&ts=1702200000",
+    "expected_sign": "2cac785d28d6e9e592cad29d5704a8e2"
+  }
+}

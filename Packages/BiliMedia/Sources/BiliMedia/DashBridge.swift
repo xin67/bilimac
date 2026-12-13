@@ -1,0 +1,885 @@
+import Foundation
+import Network
+import os
+
+public protocol MediaByteFetching: Sendable {
+    func fetch(
+        urls: [URL],
+        byteRange: ByteSpan,
+        referer: URL,
+        userAgent: String
+    ) async throws -> Data
+}
+
+public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
+    private let session: URLSession
+
+    public init(sessionConfiguration: URLSessionConfiguration? = nil) {
+        let config = (sessionConfiguration?.copy() as? URLSessionConfiguration) ?? .ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        self.session = URLSession(configuration: config)
+    }
+
+    public func fetch(
+        urls: [URL],
+        byteRange: ByteSpan,
+        referer: URL,
+        userAgent: String
+    ) async throws -> Data {
+        guard !urls.isEmpty else {
+            throw BiliMediaError.invalidSource("No upstream URLs provided for track")
+        }
+
+        var lastError: Error = BiliMediaError.upstreamFailed("All upstream URLs failed")
+
+        for url in urls {
+            try Task.checkCancellation()
+
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue(byteRange.rangeHeaderValue, forHTTPHeaderField: "Range")
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    lastError = BiliMediaError.upstreamFailed("Non-HTTP response from \(url.host ?? "upstream")")
+                    continue
+                }
+                if http.statusCode == 206 {
+                    return data
+                }
+                if http.statusCode == 200 {
+                    let start = Int(byteRange.lower)
+                    let end = Int(byteRange.upper)
+                    if start >= 0 && end < data.count {
+                        return Data(data[start...end])
+                    }
+                    return data
+                }
+                lastError = BiliMediaError.upstreamFailed("Upstream HTTP \(http.statusCode) for \(url.host ?? "cdn")")
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+
+        throw BiliMediaError.upstreamFailed(lastError.localizedDescription)
+    }
+}
+
+private struct IndexedTrack: Sendable {
+    let descriptor: MediaTrackDescriptor
+    let mimeType: String
+    let initSpan: ByteSpan
+    let segments: [IndexedSegment]
+    let playlist: String
+}
+
+private struct BridgeSession: Sendable {
+    let token: String
+    let source: MediaPlaybackSource
+    let video: IndexedTrack
+    let audio: IndexedTrack?
+    let masterPlaylist: String
+}
+
+private struct ParsedHTTPRequest: Sendable {
+    let method: String
+    let path: String
+    let headers: [String: String]
+}
+
+private enum ParsedByteRange: Sendable, Equatable {
+    case satisfied(lower: Int64, upper: Int64)
+    case unsatisfiable
+}
+
+public final class DashBridge: Sendable {
+    private struct MutableState: @unchecked Sendable {
+        var isClosed = false
+        var listener: NWListener?
+        var port: UInt16?
+        var session: BridgeSession?
+        var connections: [UUID: NWConnection] = [:]
+        var tasks: [UUID: Task<Void, Never>] = [:]
+        var initCache: [String: Data] = [:]
+    }
+
+    private let fetcher: any MediaByteFetching
+    private let queue: DispatchQueue
+    private let state = OSAllocatedUnfairLock(initialState: MutableState())
+
+    public var listeningPort: UInt16? {
+        state.withLock { $0.port }
+    }
+
+    public init(fetcher: any MediaByteFetching = URLSessionMediaByteFetcher()) {
+        self.fetcher = fetcher
+        self.queue = DispatchQueue(label: "com.bilimac.dashbridge.\(UUID().uuidString)")
+    }
+
+    deinit {
+        close()
+    }
+
+    public func start(source: MediaPlaybackSource) async throws -> URL {
+        close()
+        state.withLock { $0.isClosed = false }
+
+        guard !source.video.urls.isEmpty else {
+            throw BiliMediaError.invalidSource("Video track has no URLs")
+        }
+        guard let videoInitStr = source.video.initializationRange,
+              let videoIndexStr = source.video.indexRange else {
+            throw BiliMediaError.invalidSource("Video track is missing initializationRange or indexRange")
+        }
+
+        let videoInitSpan = try ByteSpan(parsing: videoInitStr)
+        let videoIndexSpan = try ByteSpan(parsing: videoIndexStr)
+
+        let audioRanges: (ByteSpan, ByteSpan)?
+        if let audio = source.audio,
+           !audio.urls.isEmpty,
+           let aInit = audio.initializationRange,
+           let aIndex = audio.indexRange {
+            audioRanges = (try ByteSpan(parsing: aInit), try ByteSpan(parsing: aIndex))
+        } else {
+            audioRanges = nil
+        }
+
+        async let videoSidxData = fetcher.fetch(
+            urls: source.video.urls,
+            byteRange: videoIndexSpan,
+            referer: source.referer,
+            userAgent: source.userAgent
+        )
+
+        async let audioSidxData: Data? = { [fetcher] in
+            guard let audio = source.audio, let (_, aIndexSpan) = audioRanges else {
+                return nil
+            }
+            return try await fetcher.fetch(
+                urls: audio.urls,
+                byteRange: aIndexSpan,
+                referer: source.referer,
+                userAgent: source.userAgent
+            )
+        }()
+
+        let (vBytes, aBytes) = try await (videoSidxData, audioSidxData)
+        let (_, videoSegments) = try SegmentIndexParser.parse(vBytes, beginning: videoIndexSpan.lower)
+        let videoPlaylist = Self.buildMediaPlaylist(segments: videoSegments)
+        let videoTrack = IndexedTrack(
+            descriptor: source.video,
+            mimeType: "video/mp4",
+            initSpan: videoInitSpan,
+            segments: videoSegments,
+            playlist: videoPlaylist
+        )
+
+        let audioTrack: IndexedTrack?
+        if let audio = source.audio, let (aInitSpan, aIndexSpan) = audioRanges, let aBytes {
+            let (_, audioSegments) = try SegmentIndexParser.parse(aBytes, beginning: aIndexSpan.lower)
+            let audioPlaylist = Self.buildMediaPlaylist(segments: audioSegments)
+            audioTrack = IndexedTrack(
+                descriptor: audio,
+                mimeType: "audio/mp4",
+                initSpan: aInitSpan,
+                segments: audioSegments,
+                playlist: audioPlaylist
+            )
+        } else {
+            audioTrack = nil
+        }
+
+        let token = UUID().uuidString.lowercased()
+        let masterPlaylist = Self.buildMasterPlaylist(video: videoTrack, audio: audioTrack)
+        let session = BridgeSession(
+            token: token,
+            source: source,
+            video: videoTrack,
+            audio: audioTrack,
+            masterPlaylist: masterPlaylist
+        )
+
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: parameters)
+        } catch {
+            throw BiliMediaError.bridgeFailed("Failed to create NWListener: \(error.localizedDescription)")
+        }
+
+        state.withLock {
+            $0.listener = listener
+            $0.session = session
+            $0.initCache.removeAll()
+        }
+
+        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let resumeOnce: @Sendable (Result<UInt16, Error>) -> Void = { result in
+                let shouldResume = resumed.withLock { already -> Bool in
+                    if already { return false }
+                    already = true
+                    return true
+                }
+                guard shouldResume else { return }
+                continuation.resume(with: result)
+            }
+
+            listener.stateUpdateHandler = { [weak self] newState in
+                switch newState {
+                case .ready:
+                    if let assignedPort = listener.port?.rawValue, assignedPort > 0 {
+                        self?.state.withLock { $0.port = assignedPort }
+                        resumeOnce(.success(assignedPort))
+                    } else {
+                        resumeOnce(.failure(BiliMediaError.bridgeFailed("NWListener ready without port")))
+                    }
+                case let .failed(error):
+                    resumeOnce(.failure(BiliMediaError.bridgeFailed("NWListener failed: \(error.localizedDescription)")))
+                case .cancelled:
+                    resumeOnce(.failure(BiliMediaError.bridgeFailed("NWListener cancelled before ready")))
+                default:
+                    break
+                }
+            }
+
+            listener.newConnectionHandler = { [weak self] connection in
+                self?.handleNewConnection(connection)
+            }
+
+            listener.start(queue: queue)
+        }
+
+        guard let masterURL = URL(string: "http://127.0.0.1:\(port)/\(token)/master.m3u8") else {
+            close()
+            throw BiliMediaError.bridgeFailed("Failed to compose loopback master.m3u8 URL")
+        }
+        return masterURL
+    }
+
+    public func close() {
+        let resources: (NWListener?, [NWConnection], [Task<Void, Never>]) = state.withLock { st in
+            st.isClosed = true
+            let listener = st.listener
+            let connections = Array(st.connections.values)
+            let tasks = Array(st.tasks.values)
+            st.listener = nil
+            st.port = nil
+            st.session = nil
+            st.connections.removeAll()
+            st.tasks.removeAll()
+            st.initCache.removeAll()
+            return (listener, connections, tasks)
+        }
+
+        resources.0?.stateUpdateHandler = nil
+        resources.0?.newConnectionHandler = nil
+        resources.0?.cancel()
+
+        for task in resources.2 {
+            task.cancel()
+        }
+        for connection in resources.1 {
+            connection.cancel()
+        }
+    }
+
+    private func handleNewConnection(_ connection: NWConnection) {
+        let connectionID = UUID()
+        let accepted = state.withLock { st -> Bool in
+            guard !st.isClosed else { return false }
+            st.connections[connectionID] = connection
+            return true
+        }
+        guard accepted else {
+            connection.cancel()
+            return
+        }
+
+        connection.stateUpdateHandler = { [weak self] newState in
+            switch newState {
+            case .failed, .cancelled:
+                self?.removeConnection(connectionID)
+            default:
+                break
+            }
+        }
+
+        connection.start(queue: queue)
+        receiveHTTPRequest(on: connection, connectionID: connectionID, accumulated: Data())
+    }
+
+    private func receiveHTTPRequest(
+        on connection: NWConnection,
+        connectionID: UUID,
+        accumulated: Data
+    ) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] content, _, isComplete, error in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+
+            if error != nil {
+                self.finishConnection(connection, connectionID: connectionID)
+                return
+            }
+
+            var buffer = accumulated
+            if let content {
+                buffer.append(content)
+            }
+
+            let headerDelimiter = Data("\r\n\r\n".utf8)
+            if let delimiterRange = buffer.range(of: headerDelimiter) {
+                let headerData = buffer[..<delimiterRange.lowerBound]
+                guard let parsed = Self.parseHTTPRequest(headerData) else {
+                    self.sendPlainResponse(
+                        on: connection,
+                        connectionID: connectionID,
+                        statusLine: "400 Bad Request",
+                        contentType: "text/plain",
+                        body: Data("Bad Request".utf8),
+                        headOnly: false
+                    )
+                    return
+                }
+                self.dispatchRequest(parsed, on: connection, connectionID: connectionID)
+                return
+            }
+
+            if isComplete || buffer.count > 65_536 {
+                self.sendPlainResponse(
+                    on: connection,
+                    connectionID: connectionID,
+                    statusLine: "400 Bad Request",
+                    contentType: "text/plain",
+                    body: Data("Malformed HTTP Request".utf8),
+                    headOnly: false
+                )
+                return
+            }
+
+            self.receiveHTTPRequest(on: connection, connectionID: connectionID, accumulated: buffer)
+        }
+    }
+
+    private func dispatchRequest(
+        _ request: ParsedHTTPRequest,
+        on connection: NWConnection,
+        connectionID: UUID
+    ) {
+        let headOnly = (request.method == "HEAD")
+        guard request.method == "GET" || headOnly else {
+            sendPlainResponse(
+                on: connection,
+                connectionID: connectionID,
+                statusLine: "405 Method Not Allowed",
+                contentType: "text/plain",
+                body: Data("Method Not Allowed".utf8),
+                headOnly: false
+            )
+            return
+        }
+
+        guard let session = state.withLock({ $0.session }) else {
+            sendPlainResponse(
+                on: connection,
+                connectionID: connectionID,
+                statusLine: "503 Service Unavailable",
+                contentType: "text/plain",
+                body: Data("Bridge Closed".utf8),
+                headOnly: headOnly
+            )
+            return
+        }
+
+        let prefix = "/\(session.token)/"
+        guard request.path.hasPrefix(prefix) else {
+            sendPlainResponse(
+                on: connection,
+                connectionID: connectionID,
+                statusLine: "403 Forbidden",
+                contentType: "text/plain",
+                body: Data("Forbidden".utf8),
+                headOnly: headOnly
+            )
+            return
+        }
+
+        let relativePath = String(request.path.dropFirst(prefix.count))
+
+        switch relativePath {
+        case "master.m3u8":
+            sendPlainResponse(
+                on: connection,
+                connectionID: connectionID,
+                statusLine: "200 OK",
+                contentType: "application/vnd.apple.mpegurl",
+                body: Data(session.masterPlaylist.utf8),
+                headOnly: headOnly
+            )
+
+        case "v/index.m3u8":
+            sendPlainResponse(
+                on: connection,
+                connectionID: connectionID,
+                statusLine: "200 OK",
+                contentType: "application/vnd.apple.mpegurl",
+                body: Data(session.video.playlist.utf8),
+                headOnly: headOnly
+            )
+
+        case "a/index.m3u8":
+            guard let audio = session.audio else {
+                sendNotFound(on: connection, connectionID: connectionID, headOnly: headOnly)
+                return
+            }
+            sendPlainResponse(
+                on: connection,
+                connectionID: connectionID,
+                statusLine: "200 OK",
+                contentType: "application/vnd.apple.mpegurl",
+                body: Data(audio.playlist.utf8),
+                headOnly: headOnly
+            )
+
+        case "v/init.mp4":
+            serveTrackSpan(
+                track: session.video,
+                span: session.video.initSpan,
+                cacheKey: "v/init.mp4",
+                source: session.source,
+                rangeHeader: request.headers["range"],
+                headOnly: headOnly,
+                on: connection,
+                connectionID: connectionID
+            )
+
+        case "a/init.mp4":
+            guard let audio = session.audio else {
+                sendNotFound(on: connection, connectionID: connectionID, headOnly: headOnly)
+                return
+            }
+            serveTrackSpan(
+                track: audio,
+                span: audio.initSpan,
+                cacheKey: "a/init.mp4",
+                source: session.source,
+                rangeHeader: request.headers["range"],
+                headOnly: headOnly,
+                on: connection,
+                connectionID: connectionID
+            )
+
+        default:
+            if relativePath.hasPrefix("v/"), relativePath.hasSuffix(".m4s") {
+                let indexStr = relativePath.dropFirst(2).dropLast(4)
+                guard let segIdx = Int(indexStr),
+                      segIdx >= 0, segIdx < session.video.segments.count else {
+                    sendNotFound(on: connection, connectionID: connectionID, headOnly: headOnly)
+                    return
+                }
+                serveTrackSpan(
+                    track: session.video,
+                    span: session.video.segments[segIdx].bytes,
+                    cacheKey: nil,
+                    source: session.source,
+                    rangeHeader: request.headers["range"],
+                    headOnly: headOnly,
+                    on: connection,
+                    connectionID: connectionID
+                )
+            } else if relativePath.hasPrefix("a/"), relativePath.hasSuffix(".m4s") {
+                let indexStr = relativePath.dropFirst(2).dropLast(4)
+                guard let audio = session.audio,
+                      let segIdx = Int(indexStr),
+                      segIdx >= 0, segIdx < audio.segments.count else {
+                    sendNotFound(on: connection, connectionID: connectionID, headOnly: headOnly)
+                    return
+                }
+                serveTrackSpan(
+                    track: audio,
+                    span: audio.segments[segIdx].bytes,
+                    cacheKey: nil,
+                    source: session.source,
+                    rangeHeader: request.headers["range"],
+                    headOnly: headOnly,
+                    on: connection,
+                    connectionID: connectionID
+                )
+            } else {
+                sendNotFound(on: connection, connectionID: connectionID, headOnly: headOnly)
+            }
+        }
+    }
+
+    private func serveTrackSpan(
+        track: IndexedTrack,
+        span: ByteSpan,
+        cacheKey: String?,
+        source: MediaPlaybackSource,
+        rangeHeader: String?,
+        headOnly: Bool,
+        on connection: NWConnection,
+        connectionID: UUID
+    ) {
+        let totalLength = span.count
+
+        let requestedRange: (lower: Int64, upper: Int64, isPartial: Bool)
+        if let rangeHeader, !rangeHeader.isEmpty {
+            switch Self.parseByteRange(header: rangeHeader, totalLength: totalLength) {
+            case let .satisfied(low, high):
+                requestedRange = (low, high, true)
+            case .unsatisfiable:
+                let headers = [
+                    "HTTP/1.1 416 Range Not Satisfiable",
+                    "Content-Range: bytes */\(totalLength)",
+                    "Content-Length: 0",
+                    "Connection: close",
+                    "",
+                    "",
+                ].joined(separator: "\r\n")
+                sendRaw(Data(headers.utf8), on: connection, connectionID: connectionID)
+                return
+            }
+        } else {
+            requestedRange = (0, totalLength - 1, false)
+        }
+
+        let responseLength = requestedRange.upper - requestedRange.lower + 1
+        if headOnly {
+            sendMediaResponse(
+                body: Data(),
+                contentLength: responseLength,
+                totalLength: totalLength,
+                range: requestedRange,
+                mimeType: track.mimeType,
+                on: connection,
+                connectionID: connectionID
+            )
+            return
+        }
+
+        if let cacheKey, let cached = state.withLock({ $0.initCache[cacheKey] }) {
+            let sliced = Self.sliceData(cached, lower: requestedRange.lower, upper: requestedRange.upper)
+            sendMediaResponse(
+                body: sliced,
+                contentLength: Int64(sliced.count),
+                totalLength: totalLength,
+                range: requestedRange,
+                mimeType: track.mimeType,
+                on: connection,
+                connectionID: connectionID
+            )
+            return
+        }
+
+        let taskID = UUID()
+        let task = Task { [weak self, fetcher] in
+            defer { self?.removeTask(taskID) }
+            guard let self else { return }
+
+            do {
+                let upstreamData: Data
+                if let cacheKey {
+                    let fullInit = try await fetcher.fetch(
+                        urls: track.descriptor.urls,
+                        byteRange: span,
+                        referer: source.referer,
+                        userAgent: source.userAgent
+                    )
+                    self.state.withLock { st in
+                        if !st.isClosed {
+                            st.initCache[cacheKey] = fullInit
+                        }
+                    }
+                    upstreamData = Self.sliceData(
+                        fullInit,
+                        lower: requestedRange.lower,
+                        upper: requestedRange.upper
+                    )
+                } else {
+                    let upstreamSpan = try ByteSpan(
+                        lower: span.lower + requestedRange.lower,
+                        upper: span.lower + requestedRange.upper
+                    )
+                    upstreamData = try await fetcher.fetch(
+                        urls: track.descriptor.urls,
+                        byteRange: upstreamSpan,
+                        referer: source.referer,
+                        userAgent: source.userAgent
+                    )
+                }
+
+                guard !Task.isCancelled else { return }
+                self.sendMediaResponse(
+                    body: upstreamData,
+                    contentLength: Int64(upstreamData.count),
+                    totalLength: totalLength,
+                    range: requestedRange,
+                    mimeType: track.mimeType,
+                    on: connection,
+                    connectionID: connectionID
+                )
+            } catch is CancellationError {
+                self.finishConnection(connection, connectionID: connectionID)
+            } catch {
+                self.sendPlainResponse(
+                    on: connection,
+                    connectionID: connectionID,
+                    statusLine: "502 Bad Gateway",
+                    contentType: "text/plain",
+                    body: Data("Upstream fetch failed".utf8),
+                    headOnly: false
+                )
+            }
+        }
+
+        let registered = state.withLock { st -> Bool in
+            guard !st.isClosed else { return false }
+            st.tasks[taskID] = task
+            return true
+        }
+        if !registered {
+            task.cancel()
+        }
+    }
+
+    private func sendMediaResponse(
+        body: Data,
+        contentLength: Int64,
+        totalLength: Int64,
+        range: (lower: Int64, upper: Int64, isPartial: Bool),
+        mimeType: String,
+        on connection: NWConnection,
+        connectionID: UUID
+    ) {
+        var lines: [String] = [
+            range.isPartial ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK",
+            "Content-Type: \(mimeType)",
+            "Accept-Ranges: bytes",
+            "Content-Length: \(contentLength)",
+        ]
+        if range.isPartial {
+            lines.append("Content-Range: bytes \(range.lower)-\(range.upper)/\(totalLength)")
+        }
+        lines.append("Connection: close")
+        lines.append("")
+        lines.append("")
+
+        var payload = Data(lines.joined(separator: "\r\n").utf8)
+        payload.append(body)
+        sendRaw(payload, on: connection, connectionID: connectionID)
+    }
+
+    private func sendPlainResponse(
+        on connection: NWConnection,
+        connectionID: UUID,
+        statusLine: String,
+        contentType: String,
+        body: Data,
+        headOnly: Bool
+    ) {
+        let headerString = [
+            "HTTP/1.1 \(statusLine)",
+            "Content-Type: \(contentType)",
+            "Accept-Ranges: bytes",
+            "Content-Length: \(body.count)",
+            "Connection: close",
+            "",
+            "",
+        ].joined(separator: "\r\n")
+
+        var payload = Data(headerString.utf8)
+        if !headOnly {
+            payload.append(body)
+        }
+        sendRaw(payload, on: connection, connectionID: connectionID)
+    }
+
+    private func sendNotFound(on connection: NWConnection, connectionID: UUID, headOnly: Bool) {
+        sendPlainResponse(
+            on: connection,
+            connectionID: connectionID,
+            statusLine: "404 Not Found",
+            contentType: "text/plain",
+            body: Data("Not Found".utf8),
+            headOnly: headOnly
+        )
+    }
+
+    private func sendRaw(_ data: Data, on connection: NWConnection, connectionID: UUID) {
+        connection.send(
+            content: data,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { [weak self] _ in
+                self?.finishConnection(connection, connectionID: connectionID)
+            }
+        )
+    }
+
+    private func finishConnection(_ connection: NWConnection, connectionID: UUID) {
+        removeConnection(connectionID)
+        connection.cancel()
+    }
+
+    private func removeConnection(_ id: UUID) {
+        state.withLock { _ = $0.connections.removeValue(forKey: id) }
+    }
+
+    private func removeTask(_ id: UUID) {
+        state.withLock { _ = $0.tasks.removeValue(forKey: id) }
+    }
+
+    private static func buildMasterPlaylist(video: IndexedTrack, audio: IndexedTrack?) -> String {
+        var lines: [String] = [
+            "#EXTM3U",
+            "#EXT-X-VERSION:7",
+            "#EXT-X-INDEPENDENT-SEGMENTS",
+        ]
+
+        var totalBandwidth = max(video.descriptor.bandwidth, 1)
+        var codecsParts: [String] = []
+        if !video.descriptor.codecs.isEmpty {
+            codecsParts.append(video.descriptor.codecs)
+        }
+
+        if let audio {
+            totalBandwidth += max(audio.descriptor.bandwidth, 0)
+            if !audio.descriptor.codecs.isEmpty {
+                codecsParts.append(audio.descriptor.codecs)
+            }
+            lines.append(#"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="a/index.m3u8""#)
+        }
+
+        var attrs: [String] = ["BANDWIDTH=\(totalBandwidth)"]
+        if video.descriptor.width > 0 && video.descriptor.height > 0 {
+            attrs.append("RESOLUTION=\(video.descriptor.width)x\(video.descriptor.height)")
+        }
+        if !codecsParts.isEmpty {
+            attrs.append("CODECS=\"\(codecsParts.joined(separator: ","))\"")
+        }
+        let resolvedVideoRange: String? = {
+            if let explicit = video.descriptor.videoRange, !explicit.isEmpty {
+                return explicit
+            }
+            let lower = video.descriptor.codecs.lowercased()
+            if lower.hasPrefix("dvh1") || lower.hasPrefix("dvhe") || lower.hasPrefix("dav1")
+                || lower.hasPrefix("hev1.2.") || lower.hasPrefix("hvc1.2.") {
+                return "PQ"
+            }
+            return nil
+        }()
+        if let resolvedVideoRange {
+            attrs.append("VIDEO-RANGE=\(resolvedVideoRange)")
+        }
+        if audio != nil {
+            attrs.append(#"AUDIO="audio""#)
+        }
+
+        lines.append("#EXT-X-STREAM-INF:\(attrs.joined(separator: ","))")
+        lines.append("v/index.m3u8")
+        lines.append("")
+        return lines.joined(separator: "\n")
+    }
+
+    private static func buildMediaPlaylist(segments: [IndexedSegment]) -> String {
+        let maxDuration = max(1, Int(ceil(segments.map(\.seconds).max() ?? 1)))
+        var lines: [String] = [
+            "#EXTM3U",
+            "#EXT-X-VERSION:7",
+            "#EXT-X-TARGETDURATION:\(maxDuration)",
+            "#EXT-X-MEDIA-SEQUENCE:0",
+            "#EXT-X-PLAYLIST-TYPE:VOD",
+            "#EXT-X-MAP:URI=\"init.mp4\"",
+        ]
+        for (index, segment) in segments.enumerated() {
+            lines.append(String(format: "#EXTINF:%.6f,", segment.seconds))
+            lines.append("\(index).m4s")
+        }
+        lines.append("#EXT-X-ENDLIST")
+        lines.append("")
+        return lines.joined(separator: "\n")
+    }
+
+    private static func parseHTTPRequest(_ data: Data) -> ParsedHTTPRequest? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        let lines = text.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let parts = requestLine.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1])
+        let path = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawTarget
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            headers[name] = value
+        }
+
+        return ParsedHTTPRequest(method: method, path: path, headers: headers)
+    }
+
+    private static func parseByteRange(header: String, totalLength: Int64) -> ParsedByteRange {
+        guard totalLength > 0 else { return .unsatisfiable }
+        let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("bytes=") else {
+            return .unsatisfiable
+        }
+        let spec = String(trimmed.dropFirst("bytes=".count))
+            .split(separator: ",")
+            .first
+            .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+        let parts = spec.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return .unsatisfiable }
+
+        let startPart = parts[0]
+        let endPart = parts[1]
+
+        if startPart.isEmpty {
+            // Suffix range: bytes=-N
+            guard let suffix = Int64(endPart), suffix > 0 else {
+                return .unsatisfiable
+            }
+            let lower = max(0, totalLength - suffix)
+            return .satisfied(lower: lower, upper: totalLength - 1)
+        }
+
+        guard let lower = Int64(startPart), lower >= 0, lower < totalLength else {
+            return .unsatisfiable
+        }
+
+        if endPart.isEmpty {
+            return .satisfied(lower: lower, upper: totalLength - 1)
+        }
+
+        guard let rawUpper = Int64(endPart), rawUpper >= lower else {
+            return .unsatisfiable
+        }
+        let clampedUpper = min(rawUpper, totalLength - 1)
+        return .satisfied(lower: lower, upper: clampedUpper)
+    }
+
+    private static func sliceData(_ data: Data, lower: Int64, upper: Int64) -> Data {
+        guard !data.isEmpty else { return Data() }
+        let low = max(0, Int(lower))
+        let high = min(data.count - 1, Int(upper))
+        guard low <= high else { return Data() }
+        return Data(data[low...high])
+    }
+}

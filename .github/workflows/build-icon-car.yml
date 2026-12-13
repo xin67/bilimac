@@ -1,0 +1,29 @@
+name: Build Assets.car
+on:
+  workflow_dispatch:
+
+jobs:
+  compile-icon:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile Assets.car with actool
+        run: |
+          mkdir -p build_car
+          pkill -x ibtoold || true
+          xcrun actool Resources/AppIcon.icon \
+            --compile build_car \
+            --platform macosx \
+            --target-device mac \
+            --minimum-deployment-target 14.0 \
+            --app-icon AppIcon \
+            --output-partial-info-plist build_car/assetcatalog_generated_info.plist \
+            < /dev/null
+          ls -la build_car
+          test -s build_car/Assets.car
+          assetutil --info build_car/Assets.car | head -n 100
+      - name: Upload Assets.car
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-assets-car
+          path: build_car/

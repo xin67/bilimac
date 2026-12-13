@@ -1,0 +1,21 @@
+# 严格隔离上层参考仓库，禁止 Antigravity 扫描或读取
+../LiLite/
+../PiliPlus/
+
+# Swift / Xcode 构建与缓存产物
+.build/
+.swiftpm/
+DerivedData/
+*.xcarchive
+*.dSYM/
+*.dmg
+
+# 第三方大型媒体二进制与预编译静态库
+Packages/BiliMedia/Vendor/
+*.xcframework/
+*.a
+*.dylib
+
+# 系统与临时文件
+.DS_Store
+*.log

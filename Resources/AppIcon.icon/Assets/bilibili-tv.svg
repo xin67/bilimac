@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
+    <!-- TV Rounded Frame -->
+    <rect x="241.40" y="335.82" width="541.20" height="400.40" rx="103.84" ry="103.84" stroke-width="59.84" />
+    <!-- Left & Right Antennas -->
+    <line x1="336.11" y1="205.58" x2="438.94" y2="327.45" stroke-width="51.04" />
+    <line x1="687.89" y1="205.58" x2="585.06" y2="327.45" stroke-width="51.04" />
+    <!-- Cute Cat-Mouth Smile -->
+    <path d="M 462.21 584.22 Q 487.10 619.45 512.00 581.75 Q 536.90 619.45 561.79 584.22" stroke-width="28.16" />
+  </g>
+  <g fill="#FFFFFF">
+    <!-- Left & Right Feet -->
+    <rect x="344.07" y="737.39" width="59.84" height="47.52" rx="26.93" ry="21.38" />
+    <rect x="620.09" y="737.39" width="59.84" height="47.52" rx="26.93" ry="21.38" />
+    <!-- Left & Right Slanted Eyes -->
+    <rect x="-36.53" y="-23.76" width="73.06" height="47.52" rx="23.76" ry="23.76" transform="translate(401.05 514.00) rotate(-13.75)" />
+    <rect x="-36.53" y="-23.76" width="73.06" height="47.52" rx="23.76" ry="23.76" transform="translate(622.95 514.00) rotate(13.75)" />
+  </g>
+</svg>
