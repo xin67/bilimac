@@ -168,6 +168,15 @@ public struct AuthService: Sendable {
         role: AccountRole = .main,
         timestamp: Int? = nil
     ) async throws -> QRPollStatus {
+        try await pollQRCode(authCode: authCode, targetRole: role, timestamp: timestamp)
+    }
+
+    /// 轮询扫码登录结果；当 `targetRole == nil` 时仅将新账号存入账号池，不覆盖任何现有角色绑定。
+    public func pollQRCode(
+        authCode: String,
+        targetRole: AccountRole?,
+        timestamp: Int? = nil
+    ) async throws -> QRPollStatus {
         guard let url = URL(string: "\(BiliHost.passport)/x/passport-tv-login/qrcode/poll") else {
             throw BiliAPIError.invalidURL
         }
@@ -226,7 +235,11 @@ public struct AuthService: Sendable {
                 cookies: cookies
             )
 
-            try await client.router.saveCredentials(credentials, for: role)
+            if let targetRole {
+                try await client.router.saveCredentials(credentials, for: targetRole)
+            } else {
+                try await client.router.saveAccountToPool(credentials)
+            }
             return .confirmed(credentials)
 
         default:
@@ -441,6 +454,199 @@ public struct AuthService: Sendable {
 
     public func clearRoleCredentials(_ role: AccountRole) async throws {
         try await client.router.deleteCredentials(for: role)
+    }
+
+    /// 使用指定凭证直接请求 `/x/web-interface/nav`，不干扰当前任何角色的绑定状态。
+    public func fetchNavUserInfo(using credentials: BiliCredentials) async throws -> NavUserInfo {
+        guard let url = URL(string: "\(BiliHost.api)/x/web-interface/nav") else {
+            throw BiliAPIError.invalidURL
+        }
+        var mergedCookies: [String: String] = [:]
+        if let anonCreds = try? await client.router.credentials(for: .anonymous) {
+            for key in ["buvid3", "buvid4"] {
+                if let value = anonCreds.cookies[key], !value.isEmpty {
+                    mergedCookies[key] = value
+                }
+            }
+        }
+        for (key, value) in credentials.cookies where !key.isEmpty && !value.isEmpty {
+            mergedCookies[key] = value
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = HTTPMethod.get.rawValue
+        request.setValue(BiliHost.web, forHTTPHeaderField: "Referer")
+        request.setValue(BiliAppCreds.webUserAgent, forHTTPHeaderField: "User-Agent")
+        let cookieHeader = mergedCookies.keys.sorted()
+            .compactMap { key -> String? in
+                guard let val = mergedCookies[key], !val.isEmpty else { return nil }
+                return "\(key)=\(val)"
+            }
+            .joined(separator: "; ")
+        if !cookieHeader.isEmpty {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+
+        let (data, _) = try await client.performRawRequest(request)
+        let envelope: BiliEnvelope<NavResponsePayload>
+        do {
+            envelope = try JSONDecoder().decode(BiliEnvelope<NavResponsePayload>.self, from: data)
+        } catch {
+            throw BiliAPIError.decodingFailed(error.localizedDescription)
+        }
+
+        if let wbi = envelope.data?.wbiImg {
+            await client.wbiSigner.updateKeys(imgURL: wbi.imgURL, subURL: wbi.subURL)
+        }
+
+        if envelope.code == 0, let payload = envelope.data {
+            return NavUserInfo(
+                isLogin: payload.isLogin ?? true,
+                mid: payload.mid ?? 0,
+                uname: payload.uname ?? "",
+                face: payload.face ?? "",
+                vipStatus: payload.vipStatus ?? 0,
+                level: payload.levelInfo?.currentLevel ?? 0,
+                money: payload.money ?? 0,
+                wbiImg: payload.wbiImg
+            )
+        }
+
+        if envelope.code == -101, let payload = envelope.data {
+            return NavUserInfo(
+                isLogin: false,
+                mid: 0,
+                uname: "",
+                face: "",
+                vipStatus: 0,
+                wbiImg: payload.wbiImg
+            )
+        }
+
+        throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+    }
+
+    /// 使用 Cookie 登录到指定角色或仅添加到账号池（先校验有效再保存，不覆盖既有角色）。
+    public func loginWithCookiesToPool(
+        _ cookies: [String: String],
+        targetRole: AccountRole?
+    ) async throws -> NavUserInfo {
+        guard let sessdata = cookies["SESSDATA"], !sessdata.isEmpty else {
+            throw BiliAPIError.apiError(code: -101, message: "Cookie 缺少必要的 SESSDATA 字段")
+        }
+
+        var mergedCookies: [String: String] = [:]
+        if let anonCreds = try? await client.router.credentials(for: .anonymous) {
+            for key in ["buvid3", "buvid4"] {
+                if let value = anonCreds.cookies[key], !value.isEmpty {
+                    mergedCookies[key] = value
+                }
+            }
+        }
+        for (key, value) in cookies where !key.isEmpty && !value.isEmpty {
+            mergedCookies[key] = value
+        }
+
+        let initialMid = Int64(mergedCookies["DedeUserID"] ?? "") ?? 0
+        var credentials = BiliCredentials(
+            mid: initialMid,
+            accessKey: nil,
+            refreshToken: nil,
+            cookies: mergedCookies
+        )
+
+        let navInfo = try await fetchNavUserInfo(using: credentials)
+        guard navInfo.isLogin else {
+            throw BiliAPIError.apiError(code: -101, message: "Cookie 已失效或未登录，请检查后重试")
+        }
+        if navInfo.mid > 0 {
+            credentials.mid = navInfo.mid
+        }
+
+        if let targetRole {
+            try await client.router.saveCredentials(credentials, for: targetRole)
+            _ = try? await client.router.activateBuvidIfNeeded(for: targetRole, using: client)
+        } else {
+            try await client.router.saveAccountToPool(credentials)
+        }
+        return navInfo
+    }
+
+    /// 拉取多账号池与 4 个可配置角色的实时绑定快照。
+    public func fetchMultiAccountSnapshot() async -> MultiAccountSnapshot {
+        let poolCreds = (try? await client.router.accountPool()) ?? []
+        let fetchedPool: [PooledAccountInfo] = await withTaskGroup(of: PooledAccountInfo.self) { group in
+            for creds in poolCreds {
+                group.addTask { [self] in
+                    if let nav = try? await self.fetchNavUserInfo(using: creds), nav.isLogin {
+                        return PooledAccountInfo(
+                            mid: nav.mid > 0 ? nav.mid : creds.mid,
+                            uname: nav.uname.isEmpty ? "UID \(creds.mid)" : nav.uname,
+                            face: nav.face,
+                            vipStatus: nav.vipStatus,
+                            level: nav.level
+                        )
+                    }
+                    return PooledAccountInfo(
+                        mid: creds.mid,
+                        uname: "UID \(creds.mid)",
+                        face: "",
+                        vipStatus: 0,
+                        level: 0
+                    )
+                }
+            }
+            var list: [PooledAccountInfo] = []
+            for await info in group {
+                list.append(info)
+            }
+            return list.sorted { $0.mid < $1.mid }
+        }
+
+        let poolByMid = Dictionary(uniqueKeysWithValues: fetchedPool.map { ($0.mid, $0) })
+        var bindings: [AccountRole: AccountRoleBinding] = [:]
+        for role in [AccountRole.main, .recommend, .video, .heartbeat] {
+            let direct = try? await client.router.credentials(for: role)
+            if let direct {
+                if direct.isAnonymousOverride {
+                    bindings[role] = .anonymous
+                } else if direct.isLoggedIn {
+                    if let info = poolByMid[direct.mid] {
+                        bindings[role] = .account(mid: info.mid, uname: info.uname, face: info.face, vipStatus: info.vipStatus)
+                    } else {
+                        bindings[role] = .account(mid: direct.mid, uname: "UID \(direct.mid)", face: "", vipStatus: 0)
+                    }
+                } else {
+                    bindings[role] = .anonymous
+                }
+            } else {
+                bindings[role] = (role == .main) ? .anonymous : .followMain
+            }
+        }
+
+        return MultiAccountSnapshot(pool: fetchedPool, bindings: bindings)
+    }
+
+    public func assignAccount(mid: Int64, to role: AccountRole) async throws {
+        try await client.router.assignAccount(mid: mid, to: role)
+        _ = try? await client.router.activateBuvidIfNeeded(for: role, using: client)
+    }
+
+    public func assignAccountToAllRoles(mid: Int64) async throws {
+        try await client.router.assignAccountToAllRoles(mid: mid)
+        _ = try? await client.router.activateBuvidIfNeeded(for: .main, using: client)
+    }
+
+    public func setRoleAnonymous(_ role: AccountRole) async throws {
+        try await client.router.setRoleAnonymous(role)
+    }
+
+    public func setRoleFollowMain(_ role: AccountRole) async throws {
+        try await client.router.setRoleFollowMain(role)
+    }
+
+    public func removeAccountFromPool(mid: Int64) async throws {
+        try await client.router.removeAccountFromPool(mid: mid)
     }
 
     // MARK: - App 端密码 / 短信 / 极验登录支持

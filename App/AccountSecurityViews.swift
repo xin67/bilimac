@@ -3,13 +3,13 @@ import Observation
 import BiliAPI
 import BiliDesign
 
-// MARK: - 多账号切换与分流管理视图
+// MARK: - 多账号切换与分流管理视图（对齐 PiliPlus 多账号池 + 分模块独立绑定）
 
 @MainActor
 @Observable
 final class MultiAccountViewModel {
     private let authService: AuthService
-    var summaries: [SavedAccountSummary] = []
+    var snapshot = MultiAccountSnapshot()
     var isLoading = false
     var statusMessage: String?
     var errorMessage: String?
@@ -22,36 +22,58 @@ final class MultiAccountViewModel {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
-        summaries = await authService.fetchSavedAccountSummaries()
+        snapshot = await authService.fetchMultiAccountSnapshot()
     }
 
-    func assignMain(to targetRole: AccountRole) async {
+    func assignAccount(mid: Int64, uname: String, to role: AccountRole) async {
         errorMessage = nil
         do {
-            try await authService.copyCredentials(from: .main, to: targetRole)
-            statusMessage = "已将主账号凭证同步至「\(targetRole.displayTitle)」"
+            try await authService.assignAccount(mid: mid, to: role)
+            statusMessage = "已将「\(uname)」绑定至「\(role.displayTitle)」"
             await refresh()
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    func promoteToMain(from sourceRole: AccountRole) async {
+    func assignAccountToAllRoles(mid: Int64, uname: String) async {
         errorMessage = nil
         do {
-            try await authService.copyCredentials(from: sourceRole, to: .main)
-            statusMessage = "已将「\(sourceRole.displayTitle)」切换为主账号"
+            try await authService.assignAccountToAllRoles(mid: mid)
+            statusMessage = "已将「\(uname)」快速应用至全部模块"
             await refresh()
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    func clearRole(_ role: AccountRole) async {
+    func setAnonymous(for role: AccountRole) async {
         errorMessage = nil
         do {
-            try await authService.clearRoleCredentials(role)
-            statusMessage = "已清除「\(role.displayTitle)」凭证（将回落匿名/主账号）"
+            try await authService.setRoleAnonymous(role)
+            statusMessage = "已将「\(role.displayTitle)」设为匿名/无痕模式"
+            await refresh()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func setFollowMain(for role: AccountRole) async {
+        errorMessage = nil
+        do {
+            try await authService.setRoleFollowMain(role)
+            statusMessage = "已将「\(role.displayTitle)」设为跟随主账号"
+            await refresh()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func removeAccountFromPool(mid: Int64, uname: String) async {
+        errorMessage = nil
+        do {
+            try await authService.removeAccountFromPool(mid: mid)
+            statusMessage = "已从本地账号池移除「\(uname)」"
             await refresh()
         } catch {
             errorMessage = error.localizedDescription
@@ -61,108 +83,137 @@ final class MultiAccountViewModel {
 
 struct MultiAccountManagerView: View {
     @State private var viewModel: MultiAccountViewModel
-    let onRequestLogin: () -> Void
-    let onMainAccountChanged: () -> Void
+    @State private var isShowingModeHelp = false
+    let onRequestLoginForRole: (AccountRole?, @escaping () -> Void) -> Void
+    let onAccountRoleChanged: (AccountRole?) -> Void
 
     init(
         client: BiliClient,
-        onRequestLogin: @escaping () -> Void,
-        onMainAccountChanged: @escaping () -> Void
+        onRequestLoginForRole: @escaping (AccountRole?, @escaping () -> Void) -> Void,
+        onAccountRoleChanged: @escaping (AccountRole?) -> Void
     ) {
         _viewModel = State(initialValue: MultiAccountViewModel(client: client))
-        self.onRequestLogin = onRequestLogin
-        self.onMainAccountChanged = onMainAccountChanged
+        self.onRequestLoginForRole = onRequestLoginForRole
+        self.onAccountRoleChanged = onAccountRoleChanged
     }
 
     private let configurableRoles: [AccountRole] = [.main, .recommend, .video, .heartbeat]
 
+    private func assignedRoles(for mid: Int64) -> [AccountRole] {
+        configurableRoles.filter { role in
+            if case let .account(boundMid, _, _, _) = viewModel.snapshot.bindings[role] {
+                return boundMid == mid
+            }
+            return false
+        }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: BiliSpacing.md) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("多账号角色分流")
-                            .biliFont(.sectionTitle)
-                        Text("可为主账号、首页推荐、视频播放与历史心跳分别独立绑定凭证，互不干扰。")
+            VStack(alignment: .leading, spacing: BiliSpacing.lg) {
+                // 顶部标题与操作栏
+                HStack(alignment: .center, spacing: BiliSpacing.sm) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("多账号角色分流")
+                                .biliFont(.sectionTitle)
+                            Button {
+                                isShowingModeHelp.toggle()
+                            } label: {
+                                Label("了解模式", systemImage: "questionmark.circle")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                            .popover(isPresented: $isShowingModeHelp) {
+                                modeHelpPopover
+                            }
+                        }
+                        Text("可为主账号、首页推荐、视频播放与历史心跳分别登录或绑定不同账号，支持无痕匿名与一键切换。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+
                     Button {
-                        onRequestLogin()
+                        Task { await viewModel.refresh() }
                     } label: {
-                        Label("登录/切换主账号", systemImage: "person.badge.plus")
+                        Image(systemName: "arrow.clockwise")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .biliGlassButton()
+                    .controlSize(.small)
+                    .disabled(viewModel.isLoading)
+                    .help("刷新账号状态")
+
+                    Button {
+                        onRequestLoginForRole(nil) {
+                            Task { await viewModel.refresh() }
+                        }
+                    } label: {
+                        Label("添加新账号", systemImage: "person.badge.plus")
+                    }
+                    .biliGlassButton(prominent: true)
+                    .buttonBorderShape(.capsule)
                 }
 
                 if let status = viewModel.statusMessage {
-                    Text(status)
-                        .font(.caption)
-                        .foregroundStyle(.green)
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if let err = viewModel.errorMessage {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
 
-                ForEach(configurableRoles, id: \.self) { role in
-                    let summary = viewModel.summaries.first(where: { $0.role == role })
-                    HStack(spacing: BiliSpacing.md) {
-                        BiliAvatarView(urlString: summary?.face ?? "", size: 42)
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(role.displayTitle)
-                                    .font(.subheadline.weight(.semibold))
-                                if let summary, summary.isLoggedIn {
-                                    Text(summary.uname)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Text("UID \(String(summary.mid))")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.tertiary)
-                                } else {
-                                    Text(role == .main ? "未登录" : "未独立配置（默认跟随主账号或匿名）")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        Spacer()
-                        if role != .main {
-                            Button("同步主账号") {
-                                Task { await viewModel.assignMain(to: role) }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                // 第一部分：按模块分流配置（对应 PiliPlus 详细模式）
+                VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+                    Text("分模块账号绑定")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
 
-                            if summary?.isLoggedIn == true {
-                                Button("设为主账号") {
-                                    Task {
-                                        await viewModel.promoteToMain(from: role)
-                                        onMainAccountChanged()
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
+                    ForEach(configurableRoles, id: \.self) { role in
+                        roleBindingRow(for: role)
+                    }
+                }
+
+                // 第二部分：已保存账号池（对应 PiliPlus 快速切换与账号管理）
+                VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+                    HStack {
+                        Text("已保存账号池（\(viewModel.snapshot.pool.count)）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("本地加密存储，登出某个角色不会丢失其他已保存账号")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    if viewModel.snapshot.pool.isEmpty {
+                        HStack(spacing: BiliSpacing.sm) {
+                            Image(systemName: "person.2.slash")
+                                .foregroundStyle(.secondary)
+                            Text("暂未保存任何账号，点击右上角「添加新账号」即可登录多个 B 站账号。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
                         }
-                        if summary?.isLoggedIn == true {
-                            Button("清除", role: .destructive) {
-                                Task {
-                                    await viewModel.clearRole(role)
-                                    if role == .main {
-                                        onMainAccountChanged()
-                                    }
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        .padding(14)
+                        .biliCardSurface(cornerRadius: BiliRadius.card)
+                    } else {
+                        ForEach(viewModel.snapshot.pool) { account in
+                            pooledAccountRow(account)
                         }
                     }
-                    .padding(12)
-                    .biliCardSurface(cornerRadius: BiliRadius.card)
                 }
             }
             .padding(BiliSpacing.md)
@@ -170,6 +221,325 @@ struct MultiAccountManagerView: View {
         .task {
             await viewModel.refresh()
         }
+    }
+
+    @ViewBuilder
+    private func roleBindingRow(for role: AccountRole) -> some View {
+        let binding = viewModel.snapshot.bindings[role] ?? (role == .main ? .anonymous : .followMain)
+
+        HStack(spacing: BiliSpacing.md) {
+            roleLeadingAvatar(for: role, binding: binding)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Label(role.displayTitle, systemImage: role.symbolName)
+                        .font(.subheadline.weight(.semibold))
+                    roleStatusBadge(for: binding)
+                }
+
+                roleBindingSubtitle(for: role, binding: binding)
+
+                Text(role.roleDescription)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                Menu {
+                    if !viewModel.snapshot.pool.isEmpty {
+                        Section("切换为已保存账号") {
+                            ForEach(viewModel.snapshot.pool) { account in
+                                let isSelected: Bool = {
+                                    if case let .account(boundMid, _, _, _) = binding {
+                                        return boundMid == account.mid
+                                    }
+                                    return false
+                                }()
+                                Button {
+                                    Task {
+                                        await viewModel.assignAccount(mid: account.mid, uname: account.uname, to: role)
+                                        onAccountRoleChanged(role)
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text("\(account.uname) (UID \(account.mid))")
+                                        if isSelected {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Section("特殊模式") {
+                        if role != .main {
+                            Button {
+                                Task {
+                                    await viewModel.setFollowMain(for: role)
+                                    onAccountRoleChanged(role)
+                                }
+                            } label: {
+                                HStack {
+                                    Text("跟随主账号")
+                                    if case .followMain = binding {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+
+                        Button {
+                            Task {
+                                await viewModel.setAnonymous(for: role)
+                                onAccountRoleChanged(role)
+                            }
+                        } label: {
+                            HStack {
+                                Text(role == .main ? "退出主账号（匿名）" : "匿名 / 无痕（不登录）")
+                                if case .anonymous = binding {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        onRequestLoginForRole(role) {
+                            Task { await viewModel.refresh() }
+                        }
+                    } label: {
+                        Label("登录其他账号…", systemImage: "person.badge.plus")
+                    }
+                } label: {
+                    Label(roleSwitchButtonTitle(for: binding), systemImage: "arrow.left.arrow.right")
+                        .font(.caption.weight(.medium))
+                }
+                .menuStyle(.borderlessButton)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(BiliPalette.subtleFill, in: Capsule())
+
+                Button {
+                    onRequestLoginForRole(role) {
+                        Task { await viewModel.refresh() }
+                    }
+                } label: {
+                    Label("登录账号", systemImage: "person.crop.circle.badge.plus")
+                }
+                .biliGlassButton()
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .help("直接登录一个新账号并绑定至「\(role.displayTitle)」")
+            }
+        }
+        .padding(12)
+        .biliCardSurface(cornerRadius: BiliRadius.card)
+    }
+
+    @ViewBuilder
+    private func roleLeadingAvatar(for role: AccountRole, binding: AccountRoleBinding) -> some View {
+        switch binding {
+        case let .account(_, _, face, _):
+            BiliAvatarView(urlString: face, size: 42)
+        case .followMain:
+            if case let .account(_, _, mainFace, _) = viewModel.snapshot.bindings[.main] {
+                ZStack(alignment: .bottomTrailing) {
+                    BiliAvatarView(urlString: mainFace, size: 42)
+                        .opacity(0.75)
+                    Image(systemName: "link.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.white, Color.accentColor)
+                        .offset(x: 2, y: 2)
+                }
+            } else {
+                rolePlaceholderIcon(systemName: "link", tint: .secondary)
+            }
+        case .anonymous:
+            rolePlaceholderIcon(systemName: "eye.slash.fill", tint: .orange)
+        }
+    }
+
+    private func rolePlaceholderIcon(systemName: String, tint: Color) -> some View {
+        ZStack {
+            Circle()
+                .fill(tint.opacity(0.14))
+                .frame(width: 42, height: 42)
+            Image(systemName: systemName)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(tint)
+        }
+    }
+
+    @ViewBuilder
+    private func roleStatusBadge(for binding: AccountRoleBinding) -> some View {
+        switch binding {
+        case let .account(_, _, _, vipStatus):
+            if vipStatus > 0 {
+                Text("大会员")
+                    .biliFont(.badge)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(BiliPalette.biliPink, in: Capsule())
+            }
+        case .followMain:
+            Text("跟随主账号")
+                .biliFont(.badge)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(BiliPalette.subtleFill, in: Capsule())
+        case .anonymous:
+            Text("匿名/无痕")
+                .biliFont(.badge)
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.orange.opacity(0.14), in: Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private func roleBindingSubtitle(for role: AccountRole, binding: AccountRoleBinding) -> some View {
+        switch binding {
+        case let .account(mid, uname, _, _):
+            HStack(spacing: 6) {
+                Text(uname)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text("UID \(String(mid))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        case .followMain:
+            if case let .account(_, mainName, _, _) = viewModel.snapshot.bindings[.main] {
+                Text("当前跟随主账号：\(mainName)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("跟随主账号（当前主账号未登录）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .anonymous:
+            Text(role == .main ? "当前未登录主账号" : "已开启独立无痕，不发送该模块的登录凭证")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func roleSwitchButtonTitle(for binding: AccountRoleBinding) -> String {
+        switch binding {
+        case let .account(_, uname, _, _):
+            return uname.count > 10 ? String(uname.prefix(9)) + "…" : uname
+        case .followMain:
+            return "跟随主账号"
+        case .anonymous:
+            return "匿名 / 无痕"
+        }
+    }
+
+    @ViewBuilder
+    private func pooledAccountRow(_ account: PooledAccountInfo) -> some View {
+        let roles = assignedRoles(for: account.mid)
+        HStack(spacing: BiliSpacing.md) {
+            BiliAvatarView(urlString: account.face, size: 38)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(account.uname)
+                        .font(.subheadline.weight(.semibold))
+                    if account.level > 0 {
+                        Text("Lv.\(account.level)")
+                            .biliFont(.badge)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor, in: Capsule())
+                    }
+                    if account.vipStatus > 0 {
+                        Text("大会员")
+                            .biliFont(.badge)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(BiliPalette.biliPink, in: Capsule())
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text("UID \(String(account.mid))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if roles.isEmpty {
+                        Text("未绑定任何模块")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        ForEach(roles, id: \.self) { role in
+                            Text(role.displayTitle)
+                                .font(.caption2)
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        }
+                    }
+                }
+            }
+            Spacer()
+
+            Button("应用到全部") {
+                Task {
+                    await viewModel.assignAccountToAllRoles(mid: account.mid, uname: account.uname)
+                    onAccountRoleChanged(nil)
+                }
+            }
+            .biliGlassButton()
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .help("将该账号同时绑定至主账号、首页推荐、视频播放与历史心跳")
+
+            Button("移除", role: .destructive) {
+                Task {
+                    await viewModel.removeAccountFromPool(mid: account.mid, uname: account.uname)
+                    onAccountRoleChanged(nil)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(12)
+        .biliCardSurface(cornerRadius: BiliRadius.card)
+    }
+
+    private var modeHelpPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("多账号角色分流说明")
+                .font(.headline)
+            Text("参考 PiliPlus 账号分流架构，BiliMac 将网络请求按功能划分为 4 个独立角色，你可以同时保存多个账号并自由组合：")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(configurableRoles, id: \.self) { role in
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(role.displayTitle, systemImage: role.symbolName)
+                        .font(.caption.weight(.semibold))
+                    Text(role.roleDescription)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            Text("典型用法：主账号用大号交互，视频播放绑定大会员账号看 4K，首页推荐绑定小号养兴趣流，历史与心跳设为「匿名/无痕」即可无痕观影。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .frame(width: 340)
     }
 }
 

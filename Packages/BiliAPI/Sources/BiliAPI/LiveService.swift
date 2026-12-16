@@ -2,7 +2,12 @@ import Foundation
 import BiliWire
 
 private struct LiveAreaListPayload: Decodable, Sendable {
+    struct WatchedShow: Decodable, Sendable {
+        let num: Int64?
+    }
+
     struct Entry: Decodable, Sendable {
+        let id: Int64?
         let roomid: Int64?
         let uid: Int64?
         let title: String?
@@ -14,8 +19,10 @@ private struct LiveAreaListPayload: Decodable, Sendable {
         let areaName: String?
         let parentName: String?
         let online: Int64?
+        let watchedShow: WatchedShow?
 
         private enum CodingKeys: String, CodingKey {
+            case id
             case roomid
             case uid
             case title
@@ -27,6 +34,7 @@ private struct LiveAreaListPayload: Decodable, Sendable {
             case areaName = "area_name"
             case parentName = "parent_name"
             case online
+            case watchedShow = "watched_show"
         }
     }
 
@@ -43,6 +51,7 @@ private struct LiveRoomInfoPayload: Decodable, Sendable {
         let parentAreaName: String?
         let online: Int64?
         let liveStatus: Int?
+        let liveTime: Int64?
         let cover: String?
         let keyframe: String?
 
@@ -55,6 +64,7 @@ private struct LiveRoomInfoPayload: Decodable, Sendable {
             case parentAreaName = "parent_area_name"
             case online
             case liveStatus = "live_status"
+            case liveTime = "live_time"
             case cover
             case keyframe
         }
@@ -73,12 +83,23 @@ private struct LiveRoomInfoPayload: Decodable, Sendable {
         }
     }
 
+    struct WatchedShow: Decodable, Sendable {
+        let num: Int64?
+        let textLarge: String?
+        private enum CodingKeys: String, CodingKey {
+            case num
+            case textLarge = "text_large"
+        }
+    }
+
     let roomInfo: RoomInfo?
     let anchorInfo: AnchorInfo?
+    let watchedShow: WatchedShow?
 
     private enum CodingKeys: String, CodingKey {
         case roomInfo = "room_info"
         case anchorInfo = "anchor_info"
+        case watchedShow = "watched_show"
     }
 }
 
@@ -161,31 +182,46 @@ public struct LiveService: Sendable {
         self.client = client
     }
 
+    private static let androidLiveParams: [SignedQueryItem] = [
+        SignedQueryItem(name: "actionKey", value: "appkey"),
+        SignedQueryItem(name: "build", value: "8430300"),
+        SignedQueryItem(name: "c_locale", value: "zh_CN"),
+        SignedQueryItem(name: "channel", value: "master"),
+        SignedQueryItem(name: "device", value: "android"),
+        SignedQueryItem(name: "disable_rcmd", value: "0"),
+        SignedQueryItem(name: "mobi_app", value: "android"),
+        SignedQueryItem(name: "platform", value: "android"),
+        SignedQueryItem(name: "s_locale", value: "zh_CN"),
+        SignedQueryItem(name: "statistics", value: "{\"appId\":1,\"platform\":3,\"version\":\"8.43.0\",\"abtest\":\"\"}"),
+        SignedQueryItem(name: "version", value: "8.43.0"),
+    ]
+
     public func fetchRecommendRooms(
         parentAreaId: Int = 0,
         areaId: Int = 0,
         page: Int = 1,
         pageSize: Int = 24
     ) async throws -> [LiveRoomCard] {
-        let isAreaFiltered = parentAreaId > 0 || areaId > 0
-        let endpointPath = isAreaFiltered
-            ? "/xlive/web-interface/v1/second/getListByArea"
-            : "/xlive/web-interface/v1/second/getUserRecommend"
-        guard let url = URL(string: "\(BiliHost.live)\(endpointPath)") else {
+        if parentAreaId > 0 || areaId > 0 {
+            let pageResult = try await fetchAreaRooms(
+                parentAreaId: parentAreaId,
+                areaId: areaId,
+                sortType: nil,
+                page: page,
+                pageSize: pageSize
+            )
+            return pageResult.rooms
+        }
+        guard let url = URL(string: "\(BiliHost.live)/xlive/web-interface/v1/second/getUserRecommend") else {
             throw BiliAPIError.invalidURL
         }
 
-        var queryItems = [
+        let queryItems = [
             SignedQueryItem(name: "platform", value: "web"),
             SignedQueryItem(name: "page", value: String(max(1, page))),
             SignedQueryItem(name: "page_size", value: String(max(1, pageSize))),
             SignedQueryItem(name: "web_location", value: "444.8"),
         ]
-        if isAreaFiltered {
-            queryItems.append(SignedQueryItem(name: "parent_area_id", value: String(parentAreaId)))
-            queryItems.append(SignedQueryItem(name: "area_id", value: String(areaId)))
-            queryItems.append(SignedQueryItem(name: "sort_type", value: "online"))
-        }
 
         let payload: LiveAreaListPayload = try await client.request(
             url: url,
@@ -213,6 +249,143 @@ public struct LiveService: Sendable {
         }
     }
 
+    public func fetchAreaRooms(
+        parentAreaId: Int,
+        areaId: Int,
+        sortType: String? = nil,
+        page: Int = 1,
+        pageSize: Int = 24
+    ) async throws -> LiveAreaRoomsPage {
+        guard let url = URL(string: "\(BiliHost.live)/xlive/app-interface/v2/second/getList") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        struct AppSecondListPayload: Decodable, Sendable {
+            struct SortTagRaw: Decodable, Sendable {
+                let name: String?
+                let sortType: String?
+
+                private enum CodingKeys: String, CodingKey {
+                    case name
+                    case sortType = "sort_type"
+                }
+            }
+
+            let list: [LiveAreaListPayload.Entry]?
+            let newTags: [SortTagRaw]?
+
+            private enum CodingKeys: String, CodingKey {
+                case list
+                case newTags = "new_tags"
+            }
+        }
+
+        var queryItems = Self.androidLiveParams + [
+            SignedQueryItem(name: "area_id", value: String(max(0, areaId))),
+            SignedQueryItem(name: "parent_area_id", value: String(max(0, parentAreaId))),
+            SignedQueryItem(name: "device_name", value: "android"),
+            SignedQueryItem(name: "device_type", value: "0"),
+            SignedQueryItem(name: "fnval", value: "912"),
+            SignedQueryItem(name: "https_url_req", value: "1"),
+            SignedQueryItem(name: "module_select", value: "0"),
+            SignedQueryItem(name: "network", value: "wifi"),
+            SignedQueryItem(name: "page", value: String(max(1, page))),
+            SignedQueryItem(name: "page_size", value: String(max(1, pageSize))),
+            SignedQueryItem(name: "qn", value: "0"),
+            SignedQueryItem(name: "scale", value: "2"),
+            SignedQueryItem(name: "tag_version", value: "1"),
+        ]
+        if let sortType, !sortType.isEmpty {
+            queryItems.append(SignedQueryItem(name: "sort_type", value: sortType))
+        }
+
+        let buvid = (try? await client.router.resolvedBuvid(for: .recommend)) ?? ""
+        var appHeaders: [String: String] = [
+            "app-key": "android",
+            "env": "prod",
+        ]
+        if !buvid.isEmpty {
+            appHeaders["buvid"] = buvid
+        }
+
+        if let payload: AppSecondListPayload = try? await client.request(
+            url: url,
+            method: .get,
+            queryItems: queryItems,
+            headers: appHeaders,
+            role: .recommend,
+            signing: .app()
+        ) {
+            let rooms = (payload.list ?? []).compactMap { entry -> LiveRoomCard? in
+                let resolvedId = entry.roomid ?? entry.id ?? 0
+                guard resolvedId > 0 else { return nil }
+                let cover = entry.cover ?? entry.userCover ?? entry.systemCover ?? ""
+                let onlineCount = max(entry.online ?? 0, entry.watchedShow?.num ?? 0)
+                return LiveRoomCard(
+                    roomId: resolvedId,
+                    uid: entry.uid ?? 0,
+                    title: entry.title ?? "直播间 \(resolvedId)",
+                    uname: entry.uname ?? "",
+                    face: entry.face ?? "",
+                    cover: cover,
+                    areaName: entry.areaName ?? "",
+                    parentAreaName: entry.parentName ?? "",
+                    online: onlineCount
+                )
+            }
+            let tags = (payload.newTags ?? []).compactMap { raw -> LiveSortTag? in
+                guard let name = raw.name, !name.isEmpty else { return nil }
+                return LiveSortTag(name: name, sortType: raw.sortType ?? "")
+            }
+            if !rooms.isEmpty {
+                return LiveAreaRoomsPage(rooms: rooms, sortTags: tags)
+            }
+        }
+
+        guard let webURL = URL(string: "\(BiliHost.live)/xlive/web-interface/v1/second/getList") else {
+            throw BiliAPIError.invalidURL
+        }
+        var webItems = [
+            SignedQueryItem(name: "platform", value: "web"),
+            SignedQueryItem(name: "parent_area_id", value: String(max(0, parentAreaId))),
+            SignedQueryItem(name: "area_id", value: String(max(0, areaId))),
+            SignedQueryItem(name: "page", value: String(max(1, page))),
+        ]
+        if let sortType, !sortType.isEmpty {
+            webItems.append(SignedQueryItem(name: "sort_type", value: sortType))
+        }
+        let webPayload: AppSecondListPayload = try await client.request(
+            url: webURL,
+            method: .get,
+            queryItems: webItems,
+            headers: ["Referer": "\(BiliHost.web)/"],
+            role: .recommend,
+            signing: .none
+        )
+        let webRooms = (webPayload.list ?? []).compactMap { entry -> LiveRoomCard? in
+            let resolvedId = entry.roomid ?? entry.id ?? 0
+            guard resolvedId > 0 else { return nil }
+            let cover = entry.cover ?? entry.userCover ?? entry.systemCover ?? ""
+            let onlineCount = max(entry.online ?? 0, entry.watchedShow?.num ?? 0)
+            return LiveRoomCard(
+                roomId: resolvedId,
+                uid: entry.uid ?? 0,
+                title: entry.title ?? "直播间 \(resolvedId)",
+                uname: entry.uname ?? "",
+                face: entry.face ?? "",
+                cover: cover,
+                areaName: entry.areaName ?? "",
+                parentAreaName: entry.parentName ?? "",
+                online: onlineCount
+            )
+        }
+        let webTags = (webPayload.newTags ?? []).compactMap { raw -> LiveSortTag? in
+            guard let name = raw.name, !name.isEmpty else { return nil }
+            return LiveSortTag(name: name, sortType: raw.sortType ?? "")
+        }
+        return LiveAreaRoomsPage(rooms: webRooms, sortTags: webTags)
+    }
+
     public func fetchRoomDetail(roomId: Int64) async throws -> LiveRoomDetail {
         guard roomId > 0 else {
             throw BiliAPIError.apiError(code: -400, message: "无效的直播间号")
@@ -235,6 +408,7 @@ public struct LiveService: Sendable {
 
         let info = payload.roomInfo
         let anchor = payload.anchorInfo?.baseInfo
+        let watched = payload.watchedShow
         return LiveRoomDetail(
             roomId: info?.roomId ?? roomId,
             shortId: info?.shortId ?? 0,
@@ -242,15 +416,17 @@ public struct LiveService: Sendable {
             title: info?.title ?? "",
             areaName: info?.areaName ?? "",
             parentAreaName: info?.parentAreaName ?? "",
-            online: info?.online ?? 0,
+            online: max(info?.online ?? 0, watched?.num ?? 0),
             liveStatus: info?.liveStatus ?? 0,
+            liveTime: info?.liveTime ?? 0,
+            watchedText: watched?.textLarge ?? "",
             cover: info?.cover ?? info?.keyframe ?? "",
             uname: anchor?.uname ?? "",
             face: anchor?.face ?? ""
         )
     }
 
-    public func fetchRoomPlayInfo(roomId: Int64, qn: Int = 10000) async throws -> LiveStreamInfo {
+    public func fetchRoomPlayInfo(roomId: Int64, qn: Int = 10000, preferredCDNHost: String = "auto") async throws -> LiveStreamInfo {
         guard roomId > 0 else {
             throw BiliAPIError.apiError(code: -400, message: "无效的直播间号")
         }
@@ -292,10 +468,12 @@ public struct LiveService: Sendable {
         }
 
         var resolvedURLs: [URL] = []
+        var resolvedRoutes: [LiveStreamRoute] = []
         var resolvedCurrentQn = qn
         var acceptQnList: [Int] = []
 
         for stream in preferredStreams {
+            let protoName = stream.protocolName ?? "http_hls"
             let formats = (stream.format ?? []).sorted { lhs, rhs in
                 func score(_ name: String?) -> Int {
                     switch name {
@@ -308,6 +486,7 @@ public struct LiveService: Sendable {
             }
 
             for format in formats {
+                let fmtName = format.formatName ?? "fmp4"
                 let codecs = (format.codec ?? []).sorted { lhs, rhs in
                     let lhsAVC = lhs.codecName == "avc" ? 0 : 1
                     let rhsAVC = rhs.codecName == "avc" ? 0 : 1
@@ -315,6 +494,7 @@ public struct LiveService: Sendable {
                 }
 
                 for codec in codecs {
+                    let codecName = codec.codecName ?? "avc"
                     if let current = codec.currentQn, resolvedURLs.isEmpty {
                         resolvedCurrentQn = current
                     }
@@ -322,11 +502,21 @@ public struct LiveService: Sendable {
                         acceptQnList = accepts
                     }
                     guard let base = codec.baseUrl, !base.isEmpty else { continue }
-                    for info in codec.urlInfo ?? [] {
+                    for (idx, info) in (codec.urlInfo ?? []).enumerated() {
                         guard let host = info.host, !host.isEmpty else { continue }
                         let full = "\(host)\(base)\(info.extra ?? "")"
                         if let constructed = URL(string: full), !resolvedURLs.contains(constructed) {
                             resolvedURLs.append(constructed)
+                            resolvedRoutes.append(
+                                LiveStreamRoute(
+                                    id: "\(protoName)_\(fmtName)_\(codecName)_\(idx)",
+                                    protocolName: protoName,
+                                    formatName: fmtName,
+                                    codecName: codecName,
+                                    hostLabel: "线路 \(idx + 1)",
+                                    url: constructed
+                                )
+                            )
                         }
                     }
                 }
@@ -344,16 +534,113 @@ public struct LiveService: Sendable {
             }
         }
 
+        let trimmedCDN = preferredCDNHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCDN.isEmpty && trimmedCDN.lowercased() != "auto" {
+            let normalizedHost = trimmedCDN
+                .replacingOccurrences(of: "https://", with: "")
+                .replacingOccurrences(of: "http://", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .lowercased()
+            if !normalizedHost.isEmpty {
+                let matchedRoutes = resolvedRoutes.filter { route in
+                    let routeHost = (route.url.host ?? "").lowercased()
+                    return routeHost == normalizedHost || routeHost.contains(normalizedHost)
+                }
+                if !matchedRoutes.isEmpty {
+                    let matchedIDs = Set(matchedRoutes.map(\.id))
+                    let restRoutes = resolvedRoutes.filter { !matchedIDs.contains($0.id) }
+                    resolvedRoutes = matchedRoutes + restRoutes
+                    resolvedURLs = resolvedRoutes.map(\.url)
+                } else if normalizedHost.contains("."),
+                          !normalizedHost.contains(" "),
+                          let firstRoute = resolvedRoutes.first,
+                          var comps = URLComponents(url: firstRoute.url, resolvingAgainstBaseURL: false) {
+                    comps.host = normalizedHost
+                    if let customURL = comps.url, !resolvedURLs.contains(customURL) {
+                        let preferredRoute = LiveStreamRoute(
+                            id: "preferred_cdn_\(firstRoute.id)",
+                            protocolName: firstRoute.protocolName,
+                            formatName: firstRoute.formatName,
+                            codecName: firstRoute.codecName,
+                            hostLabel: "优选节点 (\(normalizedHost))",
+                            url: customURL
+                        )
+                        resolvedRoutes.insert(preferredRoute, at: 0)
+                        resolvedURLs.insert(customURL, at: 0)
+                    }
+                }
+            }
+        }
+
         return LiveStreamInfo(
             roomId: payload.roomId ?? roomId,
             liveStatus: payload.liveStatus ?? 0,
             currentQn: resolvedCurrentQn,
             qualityOptions: qualityOptions,
-            streamURLs: resolvedURLs
+            streamURLs: resolvedURLs,
+            routes: resolvedRoutes
         )
     }
 
     public func fetchAreas() async throws -> [LiveAreaGroup] {
+        if let appURL = URL(string: "\(BiliHost.live)/xlive/app-interface/v2/index/getAreaList") {
+            struct AppAreaListPayload: Decodable, Sendable {
+                struct AreaRaw: Decodable, Sendable {
+                    let id: Int?
+                    let parentId: Int?
+                    let name: String?
+                    let pic: String?
+                    let parentName: String?
+
+                    private enum CodingKeys: String, CodingKey {
+                        case id
+                        case parentId = "parent_id"
+                        case name
+                        case pic
+                        case parentName = "parent_name"
+                    }
+                }
+                struct GroupRaw: Decodable, Sendable {
+                    let id: Int?
+                    let name: String?
+                    let areaList: [AreaRaw]?
+
+                    private enum CodingKeys: String, CodingKey {
+                        case id
+                        case name
+                        case areaList = "area_list"
+                    }
+                }
+                let list: [GroupRaw]?
+            }
+
+            if let payload: AppAreaListPayload = try? await client.request(
+                url: appURL,
+                method: .get,
+                queryItems: Self.androidLiveParams,
+                role: .recommend,
+                signing: .app()
+            ) {
+                let groups = (payload.list ?? []).compactMap { group -> LiveAreaGroup? in
+                    guard let gid = group.id, let gname = group.name, !gname.isEmpty else { return nil }
+                    let subAreas = (group.areaList ?? []).compactMap { item -> LiveAreaItem? in
+                        guard let aid = item.id, let name = item.name, !name.isEmpty else { return nil }
+                        return LiveAreaItem(
+                            id: aid,
+                            parentId: item.parentId ?? gid,
+                            name: name,
+                            pic: item.pic ?? "",
+                            parentName: item.parentName ?? gname
+                        )
+                    }
+                    return LiveAreaGroup(id: gid, name: gname, areas: subAreas)
+                }
+                if !groups.isEmpty {
+                    return groups
+                }
+            }
+        }
+
         guard let url = URL(string: "\(BiliHost.live)/xlive/web-interface/v1/index/getWebAreaList") else {
             throw BiliAPIError.invalidURL
         }
@@ -363,10 +650,14 @@ public struct LiveService: Sendable {
                 let id: String?
                 let parentId: String?
                 let name: String?
+                let pic: String?
+                let parentName: String?
                 private enum CodingKeys: String, CodingKey {
                     case id
                     case parentId = "parent_id"
                     case name
+                    case pic
+                    case parentName = "parent_name"
                 }
             }
             struct GroupRaw: Decodable, Sendable {
@@ -393,7 +684,7 @@ public struct LiveService: Sendable {
                     return nil
                 }
                 let pid = item.parentId.flatMap(Int.init) ?? gid
-                return LiveAreaItem(id: aid, parentId: pid, name: name)
+                return LiveAreaItem(id: aid, parentId: pid, name: name, pic: item.pic ?? "", parentName: item.parentName ?? gname)
             }
             return LiveAreaGroup(id: gid, name: gname, areas: subAreas)
         }

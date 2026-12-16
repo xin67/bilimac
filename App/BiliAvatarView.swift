@@ -4,18 +4,35 @@ import ImageIO
 import SwiftUI
 import BiliAPI
 
+/// Thread-safe holder for the user's preferred CDN image quality percentage (`30...100`),
+/// synced from `AppSettings.imageQualityPercent` so `BiliImageVariant` stays `Sendable`.
+enum BiliImageQualityStore {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _qualityPercent: Int = 85
+
+    static var currentQualityPercent: Int {
+        lock.withLock { _qualityPercent }
+    }
+
+    static func update(_ percent: Int) {
+        let clamped = max(30, min(100, percent))
+        lock.withLock { _qualityPercent = clamped }
+    }
+}
+
 /// Bilibili CDN (`hdslb.com` / `biliimg.com`) image compression presets.
 /// Mirrors PiliPlus's `ImageUtils.thumbnailUrl` strategy: cached views always request
-/// crisp compressed WebP instead of multi-megabyte originals; raw originals are fetched
-/// only on explicit user download.
+/// crisp compressed WebP bounded to display size instead of multi-megabyte originals;
+/// raw originals are fetched only on explicit user download.
 enum BiliImageVariant: Hashable, Sendable {
-    /// Square cropped avatar (`@<px>w_<px>h_1c_75q.webp`).
+    /// Square cropped avatar (`@<px>w_<px>h_1c_70q.webp`).
     case avatar(px: Int = 160)
-    /// Lightweight thumbnail for comment grids and small tiles (`@320w_70q.webp`).
+    /// Lightweight thumbnail for comment grids, emotes, and small tiles (`@280w_65q.webp`).
     case thumbnail
-    /// Standard clear compressed image for video covers, posters, banners (`@720w_75q.webp`).
+    /// Standard clear compressed image for video covers, posters, banners (`@480w_68q.webp`).
     case card
-    /// Higher-clarity compressed preview when tapping an image (`@1280w_80q.webp`).
+    /// Higher-clarity compressed preview when tapping an image (`@1280w_75q.webp`).
+    /// Not persisted to disk to avoid bloating the local cache with transient previews.
     case preview
     /// Uncompressed raw image URL (used only for explicit "下载原图" saves).
     case original
@@ -23,6 +40,16 @@ enum BiliImageVariant: Hashable, Sendable {
     private static let compressibleExtensions: Set<String> = [
         "jpg", "jpeg", "png", "webp", "avif",
     ]
+
+    /// Whether this variant should be written to the on-disk image cache.
+    var shouldPersistToDisk: Bool {
+        switch self {
+        case .avatar, .thumbnail, .card:
+            return true
+        case .preview, .original:
+            return false
+        }
+    }
 
     /// Transforms a raw Bilibili image URL into its compressed CDN WebP URL when eligible.
     /// Fast string-based path avoids allocating `URLComponents` on every SwiftUI scroll frame.
@@ -54,18 +81,35 @@ enum BiliImageVariant: Hashable, Sendable {
             return normalized
         }
 
+        let q = Self.effectiveQualityPercent(for: self, preferredQuality: BiliImageQualityStore.currentQualityPercent)
         switch self {
         case let .avatar(px):
-            let clamped = max(80, min(px, 320))
-            return "\(normalized)@\(clamped)w_\(clamped)h_1c_75q.webp"
+            let clamped = max(80, min(px, 240))
+            return "\(normalized)@\(clamped)w_\(clamped)h_1c_\(q)q.webp"
         case .thumbnail:
-            return "\(normalized)@320w_70q.webp"
+            return "\(normalized)@280w_\(q)q.webp"
         case .card:
-            return "\(normalized)@720w_75q.webp"
+            return "\(normalized)@480w_\(q)q.webp"
         case .preview:
-            return "\(normalized)@1280w_80q.webp"
+            return "\(normalized)@1280w_\(q)q.webp"
         case .original:
             return normalized
+        }
+    }
+
+    private static func effectiveQualityPercent(for variant: BiliImageVariant, preferredQuality: Int) -> Int {
+        let base = max(30, min(100, preferredQuality))
+        switch variant {
+        case .thumbnail:
+            return max(30, min(100, base - 5))
+        case .avatar:
+            return max(30, min(100, base - 3))
+        case .card:
+            return base
+        case .preview:
+            return max(30, min(100, base + 5))
+        case .original:
+            return 100
         }
     }
 
@@ -73,13 +117,13 @@ enum BiliImageVariant: Hashable, Sendable {
     var maxDecodedPixelSize: Int {
         switch self {
         case let .avatar(px):
-            return max(80, min(px, 320))
+            return max(80, min(px, 240))
         case .thumbnail:
-            return 360
+            return 280
         case .card:
-            return 720
+            return 480
         case .preview:
-            return 1440
+            return 1280
         case .original:
             return 2560
         }
@@ -96,9 +140,11 @@ enum BiliImageVariant: Hashable, Sendable {
     }
 }
 
-/// Two-tier (RAM NSCache + Disk) Referer-aware image cache for Bilibili CDN assets.
-/// Mirrors PiliPlus's CachedNetworkImage + ImageUtils.thumbnailUrl behavior so switching tabs
-/// or scrolling never flashes placeholders and never caches multi-MB uncompressed originals.
+/// Two-tier (RAM NSCache + bounded Disk) Referer-aware image cache for Bilibili CDN assets.
+/// Mirrors PiliPlus's CachedNetworkImage + ImageUtils.thumbnailUrl on-demand behavior:
+/// - No speculative prefetching of offscreen pages
+/// - Tight RAM and disk budgets with 3-day TTL and automatic LRU eviction
+/// - Transient previews/originals skip disk persistence
 private final class BiliImageCacheEvictionTracker: NSObject, NSCacheDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var count: Int = 0
@@ -129,22 +175,34 @@ final class BiliImageCache {
     private var inFlightTasks: [String: Task<NSImage?, Never>] = [:]
     private let diskDirectory: URL
     private let session: URLSession
+    private var diskBudgetBytes: Int64 = 48 * 1024 * 1024
+    private var writesSinceLastPrune = 0
+    private var isPruningDisk = false
 
     private init() {
         memoryCache.delegate = evictionTracker
-        memoryCache.countLimit = 220
-        memoryCache.totalCostLimit = 96 * 1024 * 1024 // 96 MB real decoded bitmap budget
+        memoryCache.countLimit = 80
+        memoryCache.totalCostLimit = 32 * 1024 * 1024 // 32 MB 轻量解码位图预算
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         diskDirectory = caches.appendingPathComponent("com.bilimac.app/ImageCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
 
-        let config = URLSessionConfiguration.default
+        // 禁用 URLSession 内置 URLCache，彻底消除图片在 URLCache 与 ImageCache 的双重磁盘落盘
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         config.httpMaximumConnectionsPerHost = 6
-        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 15
         session = URLSession(configuration: config)
+    }
+
+    func updateDiskLimit(megabytes: Int) {
+        let clampedMB = max(32, min(1024, megabytes))
+        diskBudgetBytes = Int64(clampedMB) * 1024 * 1024
     }
 
     var estimatedMemoryCount: Int {
@@ -213,16 +271,24 @@ final class BiliImageCache {
         let fileURL = diskFileURL(for: key)
         let session = self.session
         let maxPx = variant.maxDecodedPixelSize
+        let persistToDisk = variant.shouldPersistToDisk
 
         let task = Task<NSImage?, Never> {
-            // 1. Check disk cache & decode off main actor
-            let diskDecoded: (image: NSImage, decodedBytes: Int)? = await Task.detached(priority: .userInitiated) {
-                guard let data = try? Data(contentsOf: fileURL) else { return nil }
-                return Self.decodeImageOffMainThread(from: data, maxPixelSize: maxPx)
-            }.value
-            if let diskDecoded {
-                self.storeInMemory(diskDecoded.image, for: key, cost: diskDecoded.decodedBytes)
-                return diskDecoded.image
+            // 1. Check disk cache & decode off main actor (only for disk-persisted variants)
+            if persistToDisk {
+                let diskDecoded: (image: NSImage, decodedBytes: Int)? = await Task.detached(priority: .userInitiated) {
+                    guard let data = try? Data(contentsOf: fileURL) else { return nil }
+                    if let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
+                       let modDate = values.contentModificationDate,
+                       Date().timeIntervalSince(modDate) > 6 * 3600 {
+                        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL.path)
+                    }
+                    return Self.decodeImageOffMainThread(from: data, maxPixelSize: maxPx)
+                }.value
+                if let diskDecoded {
+                    self.storeInMemory(diskDecoded.image, for: key, cost: diskDecoded.decodedBytes)
+                    return diskDecoded.image
+                }
             }
 
             // 2. Fetch compressed variant from network with Bilibili Referer + User-Agent
@@ -241,8 +307,16 @@ final class BiliImageCache {
                 guard let decoded else { return nil }
                 self.storeInMemory(decoded.image, for: key, cost: decoded.decodedBytes)
 
-                Task.detached(priority: .utility) {
-                    try? data.write(to: fileURL, options: .atomic)
+                // 仅持久化常规缩略图/封面/头像，且单图超过 1 MB 不落盘，避免磁盘缓存膨胀
+                if persistToDisk && data.count <= 1024 * 1024 {
+                    Task.detached(priority: .utility) {
+                        try? data.write(to: fileURL, options: .atomic)
+                    }
+                    self.writesSinceLastPrune += 1
+                    if self.writesSinceLastPrune >= 30 {
+                        self.writesSinceLastPrune = 0
+                        self.pruneDiskCacheInBackground(maxAgeDays: 3)
+                    }
                 }
                 return decoded.image
             } catch {
@@ -254,24 +328,6 @@ final class BiliImageCache {
         let result = await task.value
         inFlightTasks[key] = nil
         return result
-    }
-
-    /// Lightly prefetches upcoming image URLs ahead of the scroll viewport without blocking UI.
-    func prefetch(urls: [String], variant: BiliImageVariant = .card, maxCount: Int = 8) {
-        var queued = 0
-        for rawURL in urls {
-            guard queued < maxCount else { break }
-            let key = variant.resolvedURLString(from: rawURL)
-            guard !key.isEmpty,
-                  memoryCache.object(forKey: key as NSString) == nil,
-                  inFlightTasks[key] == nil else {
-                continue
-            }
-            queued += 1
-            Task(priority: .utility) { [weak self] in
-                _ = await self?.loadImage(for: rawURL, variant: variant)
-            }
-        }
     }
 
     /// Downloads the raw uncompressed original image bytes without polluting the thumbnail/preview cache.
@@ -297,6 +353,56 @@ final class BiliImageCache {
     func clearMemory() {
         memoryCache.removeAllObjects()
         evictionTracker.reset()
+    }
+
+    /// 按过期时间（默认 3 天）与 LRU 容量上限自动裁剪磁盘缓存（超限时回落至 70% 水位）
+    func pruneDiskCacheInBackground(maxAgeDays: Int = 3) {
+        guard !isPruningDisk else { return }
+        isPruningDisk = true
+        let dir = diskDirectory
+        let maxBytes = diskBudgetBytes
+        Task.detached(priority: .utility) { [weak self] in
+            Self.pruneDiskDirectory(at: dir, maxBytes: maxBytes, maxAgeDays: maxAgeDays)
+            await MainActor.run { [weak self] in
+                self?.isPruningDisk = false
+            }
+        }
+    }
+
+    nonisolated private static func pruneDiskDirectory(at dir: URL, maxBytes: Int64, maxAgeDays: Int) {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        let cutoff = Date().addingTimeInterval(-Double(maxAgeDays) * 86400)
+        struct Entry { let url: URL; let size: Int64; let modDate: Date }
+        var kept: [Entry] = []
+        var totalBytes: Int64 = 0
+
+        for file in files {
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+                  values.isRegularFile == true else { continue }
+            let size = Int64(values.fileSize ?? 0)
+            let modDate = values.contentModificationDate ?? .distantPast
+            if modDate < cutoff {
+                try? fm.removeItem(at: file)
+            } else {
+                kept.append(Entry(url: file, size: size, modDate: modDate))
+                totalBytes += size
+            }
+        }
+
+        guard totalBytes > maxBytes else { return }
+        let targetBytes = Int64(Double(maxBytes) * 0.70)
+        kept.sort { $0.modDate < $1.modDate }
+        for entry in kept {
+            guard totalBytes > targetBytes else { break }
+            try? fm.removeItem(at: entry.url)
+            totalBytes -= entry.size
+        }
     }
 
     func clearAll() async {
@@ -334,15 +440,97 @@ final class BiliAvatarImageCache {
     }
 }
 
+// MARK: - PiliPlus-Style Diagonal Shimmer Mask & Progressive Cover Placeholder
+
+/// Diagonal shimmer sweep modifier modeled after PiliPlus's `Skeleton` `ShaderMask`
+/// (`Offset(0, 0.35h)` -> `Offset(w, 0.95h)`, 1.0s loop, GPU-driven Core Animation).
+struct BiliShimmerMaskModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    var isActive: Bool = true
+    @State private var phase: CGFloat = -0.75
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if isActive && !reduceMotion {
+                    GeometryReader { geo in
+                        let width = max(1, geo.size.width)
+                        let highlight = colorScheme == .dark
+                            ? Color.white.opacity(0.085)
+                            : Color.white.opacity(0.45)
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.12),
+                                .init(color: highlight, location: 0.35),
+                                .init(color: highlight, location: 0.55),
+                                .init(color: .clear, location: 0.78),
+                            ],
+                            startPoint: UnitPoint(x: 0, y: 0.32),
+                            endPoint: UnitPoint(x: 1, y: 0.95)
+                        )
+                        .frame(width: width * 1.45, height: geo.size.height)
+                        .offset(x: phase * width)
+                    }
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .onAppear {
+                        phase = -0.75
+                        withAnimation(.linear(duration: 1.0).repeatForever(autoreverses: false)) {
+                            phase = 1.45
+                        }
+                    }
+                }
+            }
+    }
+}
+
+extension View {
+    func biliShimmer(active: Bool = true) -> some View {
+        modifier(BiliShimmerMaskModifier(isActive: active))
+    }
+}
+
+/// PiliPlus `NetworkImgLayer`-style progressive cover placeholder:
+/// subtle adaptive surface + centered Bilibili TV/symbol silhouette + diagonal shimmer sweep.
+struct BiliCoverPlaceholderView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var systemImage: String = "tv"
+    var showShimmer: Bool = true
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(
+                    colorScheme == .dark
+                        ? Color.white.opacity(0.055)
+                        : Color.black.opacity(0.048)
+                )
+            Image(systemName: systemImage)
+                .font(.system(size: 22, weight: .regular))
+                .foregroundStyle(
+                    colorScheme == .dark
+                        ? Color.white.opacity(0.18)
+                        : Color.black.opacity(0.16)
+                )
+        }
+        .biliShimmer(active: showShimmer)
+    }
+}
+
 /// Drop-in replacement for SwiftUI `AsyncImage` backed by `BiliImageCache` (RAM + Disk + CDN WebP).
-/// Synchronously renders cached images on the very first frame to prevent flicker on tab switches.
+/// Mirrors PiliPlus's `NetworkImgLayer`:
+/// - Synchronous RAM cache hits render immediately on frame 1 with zero flicker.
+/// - Async disk/network loads show a progressive shimmer placeholder mask and cross-fade in over 120ms.
 struct BiliCachedImage<Placeholder: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let urlString: String
     var contentMode: ContentMode = .fill
     var variant: BiliImageVariant = .card
     @ViewBuilder let placeholder: () -> Placeholder
 
     @State private var loadedImage: NSImage?
+    @State private var didFadeIn = false
 
     private var resolvedKey: String {
         variant.resolvedURLString(from: urlString)
@@ -373,37 +561,54 @@ struct BiliCachedImage<Placeholder: View>: View {
     }
 
     var body: some View {
-        let resolvedImage = loadedImage ?? BiliImageCache.shared.memoryImage(for: urlString, variant: variant)
-        Group {
+        let syncMemImage = BiliImageCache.shared.memoryImage(for: urlString, variant: variant)
+        let resolvedImage = loadedImage ?? syncMemImage
+        let isImmediateHit = syncMemImage != nil
+
+        ZStack {
+            if resolvedImage == nil || (!isImmediateHit && !didFadeIn) {
+                placeholder()
+            }
             if let image = resolvedImage {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
-            } else {
-                placeholder()
+                    .opacity((isImmediateHit || didFadeIn || reduceMotion) ? 1.0 : 0.0)
             }
         }
         .task(id: resolvedKey) {
             guard !resolvedKey.isEmpty else {
                 loadedImage = nil
+                didFadeIn = false
                 return
             }
             if let mem = BiliImageCache.shared.memoryImage(for: urlString, variant: variant) {
                 loadedImage = mem
+                didFadeIn = true
                 return
             }
+            loadedImage = nil
+            didFadeIn = false
             let fetched = await BiliImageCache.shared.loadImage(for: urlString, variant: variant)
-            if !Task.isCancelled {
-                loadedImage = fetched
+            guard !Task.isCancelled else { return }
+            loadedImage = fetched
+            if fetched != nil {
+                if reduceMotion {
+                    didFadeIn = true
+                } else {
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        didFadeIn = true
+                    }
+                }
             }
         }
     }
 }
 
-extension BiliCachedImage where Placeholder == Color {
+extension BiliCachedImage where Placeholder == BiliCoverPlaceholderView {
     init(urlString: String, contentMode: ContentMode = .fill, variant: BiliImageVariant = .card) {
         self.init(urlString: urlString, contentMode: contentMode, variant: variant) {
-            Color.secondary.opacity(0.14)
+            BiliCoverPlaceholderView()
         }
     }
 }
@@ -412,12 +617,7 @@ struct BiliSymbolPlaceholderView: View {
     let systemImage: String
 
     var body: some View {
-        ZStack {
-            Rectangle().fill(Color.secondary.opacity(0.14))
-            Image(systemName: systemImage)
-                .font(.title3)
-                .foregroundStyle(.secondary.opacity(0.6))
-        }
+        BiliCoverPlaceholderView(systemImage: systemImage)
     }
 }
 
@@ -435,15 +635,17 @@ extension BiliCachedImage where Placeholder == BiliSymbolPlaceholderView {
 }
 
 /// Referer-aware, two-tier cached circular avatar view for Bilibili CDN images (`hdslb.com`).
-/// Uses compressed square WebP (`@160w_160h_1c_75q.webp`) instead of raw original avatars.
+/// Uses compressed square WebP (`@<px>w_<px>h_1c_70q.webp`) with progressive 120ms cross-fade.
 struct BiliAvatarView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let urlString: String
     var size: CGFloat = 36
 
     @State private var loadedImage: NSImage?
+    @State private var didFadeIn = false
 
     private var avatarVariant: BiliImageVariant {
-        .avatar(px: Int(max(120, (size * 2).rounded())))
+        .avatar(px: Int(max(96, (size * 2).rounded())))
     }
 
     private var resolvedKey: String {
@@ -451,21 +653,27 @@ struct BiliAvatarView: View {
     }
 
     var body: some View {
-        let resolvedImage = loadedImage ?? BiliImageCache.shared.memoryImage(for: urlString, variant: avatarVariant)
-        Group {
-            if let image = resolvedImage {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
+        let syncMemImage = BiliImageCache.shared.memoryImage(for: urlString, variant: avatarVariant)
+        let resolvedImage = loadedImage ?? syncMemImage
+        let isImmediateHit = syncMemImage != nil
+
+        ZStack {
+            if resolvedImage == nil || (!isImmediateHit && !didFadeIn) {
                 ZStack {
                     Circle()
                         .fill(Color.primary.opacity(0.08))
                     Image(systemName: "person.crop.circle.fill")
                         .resizable()
                         .scaledToFit()
-                        .foregroundStyle(.secondary.opacity(0.75))
+                        .foregroundStyle(.secondary.opacity(0.65))
                 }
+                .biliShimmer(active: !urlString.isEmpty)
+            }
+            if let image = resolvedImage {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .opacity((isImmediateHit || didFadeIn || reduceMotion) ? 1.0 : 0.0)
             }
         }
         .frame(width: size, height: size)
@@ -477,15 +685,27 @@ struct BiliAvatarView: View {
         .task(id: resolvedKey) {
             guard !resolvedKey.isEmpty else {
                 loadedImage = nil
+                didFadeIn = false
                 return
             }
             if let cached = BiliImageCache.shared.memoryImage(for: urlString, variant: avatarVariant) {
                 loadedImage = cached
+                didFadeIn = true
                 return
             }
+            loadedImage = nil
+            didFadeIn = false
             let fetched = await BiliImageCache.shared.loadImage(for: urlString, variant: avatarVariant)
-            if !Task.isCancelled {
-                loadedImage = fetched
+            guard !Task.isCancelled else { return }
+            loadedImage = fetched
+            if fetched != nil {
+                if reduceMotion {
+                    didFadeIn = true
+                } else {
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        didFadeIn = true
+                    }
+                }
             }
         }
     }

@@ -51,6 +51,8 @@ public actor LiveDanmakuClient {
         if let jsonData = try? JSONSerialization.data(withJSONObject: authPayload) {
             let authPacket = Self.encodePacket(operation: 7, body: jsonData)
             task.send(.data(authPacket)) { _ in }
+            let initialHeartbeat = Self.encodePacket(operation: 2, body: Data("[object Object]".utf8))
+            task.send(.data(initialHeartbeat)) { _ in }
         }
 
         cont.yield(.connected)
@@ -193,6 +195,7 @@ public actor LiveDanmakuClient {
             guard !text.isEmpty else { return nil }
             var uid: Int64 = 0
             var uname = "观众"
+            var isAdmin = false
             if let userArr = info[2] as? [Any] {
                 if let u = userArr.first as? NSNumber {
                     uid = u.int64Value
@@ -200,12 +203,78 @@ public actor LiveDanmakuClient {
                 if userArr.count > 1, let n = userArr[1] as? String, !n.isEmpty {
                     uname = n
                 }
+                if userArr.count > 2, let adm = userArr[2] as? NSNumber {
+                    isAdmin = adm.intValue == 1
+                }
             }
             var colorRGB: UInt32 = 0xFFFFFF
-            if let meta = info[0] as? [Any], meta.count > 3, let c = meta[3] as? NSNumber {
-                colorRGB = c.uint32Value & 0x00FF_FFFF
+            var mode = 1
+            var fontSize = 25
+            var emoteURL = ""
+            var replyName = ""
+            if let meta = info[0] as? [Any] {
+                if meta.count > 1, let m = meta[1] as? NSNumber { mode = m.intValue }
+                if meta.count > 2, let f = meta[2] as? NSNumber { fontSize = f.intValue }
+                if meta.count > 3, let c = meta[3] as? NSNumber {
+                    colorRGB = c.uint32Value & 0x00FF_FFFF
+                }
+                if meta.count > 13, let uemote = meta[13] as? [String: Any], let url = uemote["url"] as? String {
+                    emoteURL = url
+                }
+                if meta.count > 15, let extObj = meta[15] as? [String: Any], let extraStr = extObj["extra"] as? String,
+                   let extraData = extraStr.data(using: .utf8),
+                   let extraDict = try? JSONSerialization.jsonObject(with: extraData) as? [String: Any] {
+                    if let r = extraDict["reply_uname"] as? String {
+                        replyName = r
+                    }
+                }
             }
-            return .danmaku(LiveDanmakuChatMessage(uid: uid, uname: uname, text: text, colorRGB: colorRGB))
+            var medalName = ""
+            var medalLevel = 0
+            var medalColorRGB: UInt32 = 0xFB7299
+            if info.count > 3, let medalArr = info[3] as? [Any], medalArr.count >= 2 {
+                medalLevel = (medalArr[0] as? NSNumber)?.intValue ?? 0
+                medalName = (medalArr[1] as? String) ?? ""
+                if medalArr.count > 4, let mc = medalArr[4] as? NSNumber {
+                    medalColorRGB = mc.uint32Value & 0x00FF_FFFF
+                }
+            }
+            return .danmaku(
+                LiveDanmakuChatMessage(
+                    uid: uid,
+                    uname: uname,
+                    text: text,
+                    colorRGB: colorRGB,
+                    fontSize: fontSize,
+                    mode: mode,
+                    medalName: medalName,
+                    medalLevel: medalLevel,
+                    medalColorRGB: medalColorRGB,
+                    isAdmin: isAdmin,
+                    replyName: replyName,
+                    emoteURL: emoteURL
+                )
+            )
+        }
+
+        if cmd == "WATCHED_CHANGE", let dataObj = obj["data"] as? [String: Any] {
+            let num = (dataObj["num"] as? NSNumber)?.int64Value ?? 0
+            let textLarge = (dataObj["text_large"] as? String) ?? ""
+            return .watchedCount(num, textLarge)
+        }
+
+        if cmd == "ONLINE_RANK_COUNT", let dataObj = obj["data"] as? [String: Any] {
+            if let count = (dataObj["count"] as? NSNumber)?.intValue {
+                return .popularity(count)
+            }
+        }
+
+        if cmd == "LIVE" {
+            return .liveStatusChanged(1)
+        }
+
+        if cmd == "PREPARING" {
+            return .liveStatusChanged(0)
         }
 
         if cmd.hasPrefix("SUPER_CHAT_MESSAGE"), let sc = obj["data"] as? [String: Any] {

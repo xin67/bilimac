@@ -44,13 +44,88 @@ public actor AccountRouter {
 
     public func saveCredentials(_ credentials: BiliCredentials, for role: AccountRole) async throws {
         memoryCache[role] = credentials
+        clearBuvidActivation(for: role)
         try await credentialStore.save(credentials, for: role)
+        if role != .anonymous && credentials.isLoggedIn {
+            try await credentialStore.saveAccountToPool(credentials)
+        }
     }
 
     public func deleteCredentials(for role: AccountRole) async throws {
         memoryCache.removeValue(forKey: role)
         clearBuvidActivation(for: role)
         try await credentialStore.delete(for: role)
+    }
+
+    // MARK: - 多账号池与角色分流（对齐 PiliPlus Accounts）
+
+    public func accountPool() async throws -> [BiliCredentials] {
+        var pool = try await credentialStore.loadAccountPool()
+        // 自动将已绑定在各角色上的已登录凭证纳入账号池，确保老用户无感迁移
+        for role in AccountRole.allCases where role != .anonymous {
+            if let creds = try await credentials(for: role), creds.isLoggedIn, pool[creds.mid] == nil {
+                pool[creds.mid] = creds
+                try? await credentialStore.saveAccountToPool(creds)
+            }
+        }
+        return pool.values.sorted { $0.mid < $1.mid }
+    }
+
+    public func saveAccountToPool(_ credentials: BiliCredentials) async throws {
+        guard credentials.isLoggedIn else { return }
+        try await credentialStore.saveAccountToPool(credentials)
+        // 若已有角色绑定了同一 UID，同步刷新其凭证
+        for role in AccountRole.allCases where role != .anonymous {
+            if let existing = try await self.credentials(for: role), existing.mid == credentials.mid {
+                memoryCache[role] = credentials
+                clearBuvidActivation(for: role)
+                try await credentialStore.save(credentials, for: role)
+            }
+        }
+    }
+
+    public func assignAccount(mid: Int64, to role: AccountRole) async throws {
+        guard role != .anonymous else { return }
+        let pool = try await accountPool()
+        guard let target = pool.first(where: { $0.mid == mid && $0.isLoggedIn }) else {
+            throw BiliAPIError.unauthenticated
+        }
+        try await saveCredentials(target, for: role)
+    }
+
+    public func assignAccountToAllRoles(mid: Int64) async throws {
+        let pool = try await accountPool()
+        guard let target = pool.first(where: { $0.mid == mid && $0.isLoggedIn }) else {
+            throw BiliAPIError.unauthenticated
+        }
+        for role in [AccountRole.main, .recommend, .video, .heartbeat] {
+            try await saveCredentials(target, for: role)
+        }
+    }
+
+    public func setRoleAnonymous(_ role: AccountRole) async throws {
+        guard role != .anonymous else { return }
+        if role == .main {
+            try await deleteCredentials(for: .main)
+        } else {
+            memoryCache[role] = .anonymousOverride
+            clearBuvidActivation(for: role)
+            try await credentialStore.save(.anonymousOverride, for: role)
+        }
+    }
+
+    public func setRoleFollowMain(_ role: AccountRole) async throws {
+        guard role != .anonymous && role != .main else { return }
+        try await deleteCredentials(for: role)
+    }
+
+    public func removeAccountFromPool(mid: Int64) async throws {
+        try await credentialStore.deleteAccountFromPool(mid: mid)
+        for role in AccountRole.allCases where role != .anonymous {
+            if let creds = try await credentials(for: role), creds.mid == mid {
+                try await deleteCredentials(for: role)
+            }
+        }
     }
 
     public func isBuvidActivated(for role: AccountRole) async throws -> Bool {
@@ -232,7 +307,19 @@ public actor AccountRouter {
         let parsedCookies = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url)
         guard !parsedCookies.isEmpty else { return }
 
-        var existing = try await credentials(for: role) ?? BiliCredentials()
+        let direct = try await credentials(for: role)
+        if role != .anonymous {
+            // 显式匿名/无痕角色不记录任何 Set-Cookie
+            if direct?.isAnonymousOverride == true {
+                return
+            }
+            // 处于“跟随主账号”状态的非主角色不写入独立凭证，避免覆盖跟随行为
+            if role != .main && direct == nil {
+                return
+            }
+        }
+
+        var existing = direct ?? BiliCredentials()
         for cookie in parsedCookies where !cookie.name.isEmpty {
             existing.cookies[cookie.name] = cookie.value
         }

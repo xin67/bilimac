@@ -3,6 +3,7 @@ import Observation
 import SwiftUI
 import BiliAPI
 import BiliDesign
+import BiliMedia
 
 enum PgcFeedMode: String, CaseIterable, Identifiable, Sendable {
     case index = "索引发现"
@@ -181,55 +182,32 @@ struct PgcFeedScreen: View {
     ]
 
     var body: some View {
-        VStack(spacing: 0) {
-            if viewModel.mode == .index {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: BiliSpacing.sm) {
-                        ForEach(PgcSeasonType.allCases) { type in
-                            Button {
-                                guard viewModel.selectedSeasonType != type else { return }
-                                viewModel.selectedSeasonType = type
-                                Task { await viewModel.switchSelection(userMid: userMid) }
-                            } label: {
-                                Text(type.displayName)
-                                    .font(.callout.weight(viewModel.selectedSeasonType == type ? .semibold : .regular))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        viewModel.selectedSeasonType == type
-                                            ? Color.accentColor.opacity(0.18)
-                                            : Color.primary.opacity(0.05),
-                                        in: Capsule()
-                                    )
-                            }
-                            .buttonStyle(.plain)
+        Group {
+            if viewModel.mode == .timeline {
+                PgcTimelineView(client: viewModel.pgcService.client)
+            } else if viewModel.mode != .index && (userMid ?? 0) <= 0 {
+                LoginRequiredPlaceholderView(
+                    title: "登录查看追番与追剧",
+                    subtitle: "登录后可同步个人追番、追剧列表与观看进度。",
+                    onLogin: onRequestLogin
+                )
+            } else if viewModel.isLoading && viewModel.items.isEmpty {
+                ScrollView(showsIndicators: false) {
+                    pgcIndexFilterBar
+                    LazyVGrid(columns: columns, spacing: BiliSpacing.md) {
+                        ForEach(0..<12, id: \.self) { _ in
+                            PgcCardSkeletonView()
                         }
                     }
-                    .padding(.horizontal, BiliSpacing.md)
-                    .padding(.vertical, BiliSpacing.sm)
+                    .padding(BiliSpacing.md)
+                    .biliHideEnclosingScrollbars()
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                Divider()
-            }
-
-            Group {
-                if viewModel.mode == .timeline {
-                    PgcTimelineView(client: viewModel.pgcService.client)
-                } else if viewModel.mode != .index && (userMid ?? 0) <= 0 {
-                    LoginRequiredPlaceholderView(
-                        title: "登录查看追番与追剧",
-                        subtitle: "登录后可同步个人追番、追剧列表与观看进度。",
-                        onLogin: onRequestLogin
-                    )
-                } else if viewModel.isLoading && viewModel.items.isEmpty {
-                    VStack(spacing: BiliSpacing.sm) {
-                        ProgressView()
-                        Text("正在加载番剧影视…")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = viewModel.errorMessage, viewModel.items.isEmpty {
+                .scrollIndicators(.hidden)
+                .scrollDisabled(true)
+                .biliScrollEdgeEffect(.soft, for: .top)
+            } else if let error = viewModel.errorMessage, viewModel.items.isEmpty {
+                VStack(spacing: 0) {
+                    pgcIndexFilterBar
                     VStack(spacing: BiliSpacing.md) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.system(size: 36))
@@ -245,48 +223,46 @@ struct PgcFeedScreen: View {
                         .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if viewModel.items.isEmpty {
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if viewModel.items.isEmpty {
+                VStack(spacing: 0) {
+                    pgcIndexFilterBar
                     ContentUnavailableView("暂无番剧影视内容", systemImage: "film.stack")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: columns, spacing: BiliSpacing.md) {
-                            ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { index, item in
-                                NavigationLink(value: item) {
-                                    PgcCardView(item: item)
-                                }
-                                .buttonStyle(.plain)
-                                .onAppear {
-                                    let nextStart = index + 1
-                                    if nextStart < viewModel.items.count {
-                                        let nextEnd = min(viewModel.items.count, nextStart + 9)
-                                        let upcoming = viewModel.items[nextStart..<nextEnd].map(\.cover)
-                                        BiliImageCache.shared.prefetch(urls: upcoming, variant: .card, maxCount: 6)
-                                    }
-                                }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    pgcIndexFilterBar
+                    LazyVGrid(columns: columns, spacing: BiliSpacing.md) {
+                        ForEach(viewModel.items) { item in
+                            NavigationLink(value: item) {
+                                PgcCardView(item: item)
                             }
-                        }
-                        .padding(BiliSpacing.md)
-
-                        if viewModel.hasMore {
-                            HStack {
-                                Spacer()
-                                if viewModel.isLoadingMore {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                } else {
-                                    Button("加载更多") {
-                                        Task { await viewModel.loadMore(userMid: userMid) }
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
-                                Spacer()
-                            }
-                            .padding(.bottom, BiliSpacing.lg)
+                            .buttonStyle(.plain)
                         }
                     }
-                    .biliScrollEdgeEffect(.soft, for: .top)
+                    .padding(BiliSpacing.md)
+
+                    if viewModel.hasMore {
+                        HStack {
+                            Spacer()
+                            if viewModel.isLoadingMore {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Button("加载更多") {
+                                    Task { await viewModel.loadMore(userMid: userMid) }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            Spacer()
+                        }
+                        .padding(.bottom, BiliSpacing.lg)
+                    }
                 }
+                .biliScrollEdgeEffect(.soft, for: .top)
             }
         }
         .toolbar {
@@ -317,6 +293,31 @@ struct PgcFeedScreen: View {
         }
         .task(id: userMid) {
             await viewModel.loadIfNeeded(userMid: userMid)
+        }
+    }
+
+    @ViewBuilder
+    private var pgcIndexFilterBar: some View {
+        if viewModel.mode == .index {
+            ScrollView(.horizontal, showsIndicators: false) {
+                BiliFilterChipBar(
+                    options: PgcSeasonType.allCases.map { BiliTabOption(id: $0, title: $0.displayName) },
+                    selection: Binding(
+                        get: { viewModel.selectedSeasonType },
+                        set: { next in
+                            guard viewModel.selectedSeasonType != next else { return }
+                            viewModel.selectedSeasonType = next
+                            Task { await viewModel.switchSelection(userMid: userMid) }
+                        }
+                    ),
+                    fullWidth: false,
+                    useGlass: true
+                )
+                .padding(.horizontal, BiliSpacing.md)
+                .padding(.top, BiliSpacing.sm)
+                .padding(.bottom, BiliSpacing.xs)
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -465,18 +466,38 @@ final class PgcSeasonDetailViewModel {
         defer { isLoading = false }
 
         let targetSeasonId = seasonId ?? (seedItem.seasonId > 0 ? seedItem.seasonId : nil)
-        let targetEpId = preferredEpId ?? (seedItem.epId > 0 ? seedItem.epId : nil)
+        let explicitEpId = preferredEpId ?? (seedItem.epId > 0 ? seedItem.epId : nil)
 
         do {
             let fetched = try await pgcService.fetchSeasonDetail(
                 seasonId: targetSeasonId,
-                epId: targetSeasonId == nil ? targetEpId : nil
+                epId: targetSeasonId == nil ? explicitEpId : nil
             )
             detail = fetched
+            playerViewModel.pgcType = fetched.type
             isFollowed = fetched.isFollowed
             followStatus = fetched.followStatus
 
-            let initial = fetched.findInitialEpisode(preferredEpId: targetEpId)
+            let localSeasonMem = PlaybackMemoryStore.shared.pgcMemory(forSeasonId: fetched.seasonId)
+            let nowTs = Date().timeIntervalSince1970
+            let resolvedTargetEpId: Int64? = {
+                if let explicitEpId, explicitEpId > 0 {
+                    return explicitEpId
+                }
+                if let local = localSeasonMem, local.epId > 0 {
+                    // Prefer local record when server has no history yet, or when local was updated
+                    // within the last 2 minutes (before Bilibili's server cache reflects the heartbeat).
+                    if fetched.lastEpId <= 0 || (nowTs - local.updatedAt) < 120 {
+                        return local.epId
+                    }
+                }
+                if fetched.lastEpId > 0 {
+                    return fetched.lastEpId
+                }
+                return localSeasonMem?.epId
+            }()
+
+            let initial = fetched.findInitialEpisode(preferredEpId: resolvedTargetEpId)
             if let secIdx = initial.sectionIndex {
                 activeSectionIndex = secIdx
                 isPlayingFromSection = true
@@ -486,9 +507,26 @@ final class PgcSeasonDetailViewModel {
             }
 
             if let ep = initial.episode {
-                let resumeTime: Double = (ep.epId == fetched.lastEpId && fetched.lastTime >= 5)
-                    ? Double(fetched.lastTime)
-                    : 0
+                var resumeTime: Double = 0
+                if playerViewModel.settings.autoResumePlayback {
+                    if ep.epId == fetched.lastEpId && fetched.lastTime >= 5 {
+                        resumeTime = Double(fetched.lastTime)
+                    }
+                    if let local = localSeasonMem,
+                       local.epId == ep.epId,
+                       local.timeSeconds >= 5,
+                       (resumeTime < 5 || (nowTs - local.updatedAt) < 120) {
+                        resumeTime = local.timeSeconds
+                    } else if resumeTime < 5,
+                              let cidMem = PlaybackMemoryStore.shared.progress(forCid: ep.cid),
+                              cidMem.timeSeconds >= 5 {
+                        resumeTime = cidMem.timeSeconds
+                    }
+                    let maxValid = Double(max(0, ep.durationSeconds - 5))
+                    if maxValid > 0 && resumeTime >= maxValid {
+                        resumeTime = 0
+                    }
+                }
                 await selectEpisode(
                     ep,
                     fromSectionIndex: initial.sectionIndex,
@@ -520,7 +558,12 @@ final class PgcSeasonDetailViewModel {
         let seasonTitle = detail?.title ?? seedItem.title
         let seasonId = detail?.seasonId ?? seedItem.seasonId
         let cardItem = episode.toVideoCardItem(seasonTitle: seasonTitle, seasonId: seasonId)
-        await playerViewModel.switchToEpisode(cardItem, preferredStartTime: preferredStartTime)
+        await playerViewModel.switchToEpisode(
+            cardItem,
+            preferredStartTime: preferredStartTime,
+            pgcType: detail?.type,
+            sectionIndex: fromSectionIndex
+        )
     }
 
     func playNextEpisode() async {
@@ -597,6 +640,8 @@ final class PgcSeasonDetailViewModel {
 ///   and reverse-order controls.
 struct PgcSeasonDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(PlayerFullscreenState.self) private var fullscreenState
 
     @State private var viewModel: PgcSeasonDetailViewModel
@@ -632,8 +677,8 @@ struct PgcSeasonDetailView: View {
         GeometryReader { proxy in
             let horizontalPad: CGFloat = 8
             let topPad: CGFloat = 4
-            let bottomPad: CGFloat = 6
-            let playerCornerRadius: CGFloat = 6
+            let bottomPad: CGFloat = 10
+            let playerCornerRadius: CGFloat = 10
             let availableWidth = max(320, proxy.size.width - horizontalPad * 2)
             let maxWindowedHeight = max(260, proxy.size.height * 0.76)
             let windowedPlayerHeight = min(availableWidth / (16.0 / 9.0), maxWindowedHeight)
@@ -653,7 +698,8 @@ struct PgcSeasonDetailView: View {
                                 Button("退出全屏") {
                                     fullscreenState.exitFullscreen()
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .biliGlassButton(prominent: true)
+                                .buttonBorderShape(.capsule)
                                 .controlSize(.small)
                             }
                         }
@@ -675,10 +721,13 @@ struct PgcSeasonDetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: playerCornerRadius, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: playerCornerRadius, style: .continuous)
-                        .strokeBorder(.white.opacity(0.10), lineWidth: 0.5)
+                        .strokeBorder(.white.opacity(0.12), lineWidth: 0.6)
                         .allowsHitTesting(false)
                 }
-                .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                .background {
+                    pgcVideoAmbientGlow
+                }
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
                 .padding(.horizontal, horizontalPad)
                 .padding(.top, topPad)
                 .padding(.bottom, bottomPad)
@@ -687,7 +736,9 @@ struct PgcSeasonDetailView: View {
                     leftBelowPlayerContent
                         .padding(.horizontal, 8)
                         .padding(.bottom, 18)
+                        .biliHideEnclosingScrollbars()
                 }
+                .scrollIndicators(.hidden)
                 .biliScrollEdgeEffect(.soft)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -788,6 +839,39 @@ struct PgcSeasonDetailView: View {
         return base
     }
 
+    @ViewBuilder
+    private var pgcVideoAmbientGlow: some View {
+        let playerVM = viewModel.playerViewModel
+        if playerVM.settings.enableVideoAmbientGlow
+            && !isPlayerFullscreen
+            && !playerVM.isAudioOnlyMode
+            && !reduceTransparency
+            && !reduceMotion {
+            Group {
+                if playerVM.selectedEngineKind == .avplayer {
+                    BiliVideoAmbientGlowView(
+                        engine: playerVM.avPlayerEngine,
+                        saturation: colorScheme == .dark ? 2.0 : 1.9
+                    )
+                    .scaleEffect(x: 1.52, y: 1.88)
+                } else {
+                    BiliCachedImage(
+                        urlString: viewModel.currentEpisode?.cover ?? viewModel.detail?.cover ?? viewModel.seedItem.cover,
+                        variant: .thumbnail
+                    ) {
+                        Color.clear
+                    }
+                    .saturation(colorScheme == .dark ? 2.0 : 1.9)
+                    .blur(radius: 42)
+                    .scaleEffect(x: 1.12, y: 1.18)
+                }
+            }
+            .opacity(colorScheme == .dark ? 0.85 : 0.72)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+    }
+
     // MARK: - Left Below-Player Content (PiliPlus PgcIntroPage + macOS 27 Semantic Cards)
 
     private var leftBelowPlayerContent: some View {
@@ -832,9 +916,7 @@ struct PgcSeasonDetailView: View {
         return HStack(alignment: .top, spacing: 14) {
             // Vertical poster with bottom-right rating badge (matches PiliPlus 115x153)
             ZStack(alignment: .bottomTrailing) {
-                BiliCachedImage(urlString: coverURL) {
-                    Rectangle().fill(BiliPalette.subtleFill)
-                }
+                BiliCachedImage(urlString: coverURL)
                 .frame(width: 112, height: 150)
                 .biliConcentricClip(fallbackRadius: BiliRadius.cardInner)
 
@@ -938,6 +1020,14 @@ struct PgcSeasonDetailView: View {
     @ViewBuilder
     private var pgcFollowButton: some View {
         let label = viewModel.detail?.pgcTypeLabel ?? "追番"
+        let statusTag: String = {
+            switch viewModel.followStatus {
+            case 1: return "想看"
+            case 2: return "在看"
+            case 3: return "看过"
+            default: return ""
+            }
+        }()
         if viewModel.isFollowed {
             Menu {
                 Button {
@@ -974,12 +1064,16 @@ struct PgcSeasonDetailView: View {
                     Label("取消\(label)", systemImage: "heart.slash")
                 }
             } label: {
-                Text("已\(label)")
-                    .biliFont(.controlLabel)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(BiliPalette.subtleFill, in: Capsule())
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(statusTag.isEmpty ? "已\(label)" : "已\(label) · \(statusTag)")
+                        .biliFont(.controlLabel)
+                }
+                .foregroundStyle(.primary.opacity(0.88))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .biliGlass(.regular, in: Capsule(), interactive: true)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -990,72 +1084,75 @@ struct PgcSeasonDetailView: View {
             } label: {
                 Label(label, systemImage: "heart.fill")
                     .biliFont(.controlLabel)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 2)
             }
-            .buttonStyle(.borderedProminent)
+            .biliGlassButton(prominent: true)
             .tint(BiliPalette.biliPink)
-            .controlSize(.small)
+            .buttonBorderShape(.capsule)
+            .controlSize(.regular)
             .disabled(viewModel.isUpdatingFollow)
         }
     }
 
-    /// 6-button PiliPlus action bar (点赞 / 投币 / 收藏 / 缓存 / 再看 / 分享)
+    /// 6-button Liquid Glass action bar (点赞 / 投币 / 收藏 / 缓存 / 再看 / 分享)
     private var pgcActionBarCard: some View {
         let playerVM = viewModel.playerViewModel
         let stat = viewModel.detail?.stat ?? PgcStat()
 
-        return HStack(spacing: 8) {
-            pgcActionButton(
-                icon: playerVM.relation.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                label: stat.likes > 0 ? BiliNumberFormatter.formatCount(stat.likes) : "点赞",
-                isActive: playerVM.relation.liked,
-                disabled: playerVM.isUpdatingInteraction
-            ) {
-                Task { await playerVM.toggleLike() }
-            }
+        return BiliGlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                pgcActionButton(
+                    icon: playerVM.relation.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                    label: stat.likes > 0 ? BiliNumberFormatter.formatCount(stat.likes) : "点赞",
+                    isActive: playerVM.relation.liked,
+                    disabled: playerVM.isUpdatingInteraction
+                ) {
+                    Task { await playerVM.toggleLike() }
+                }
 
-            pgcActionButton(
-                icon: playerVM.relation.coinCount > 0 ? "bitcoinsign.circle.fill" : "bitcoinsign.circle",
-                label: stat.coins > 0 ? BiliNumberFormatter.formatCount(stat.coins) : "投币",
-                isActive: playerVM.relation.coinCount > 0,
-                disabled: playerVM.isUpdatingInteraction
-            ) {
-                playerVM.isPresentingCoinSheet = true
-            }
+                pgcActionButton(
+                    icon: playerVM.relation.coinCount > 0 ? "bitcoinsign.circle.fill" : "bitcoinsign.circle",
+                    label: stat.coins > 0 ? BiliNumberFormatter.formatCount(stat.coins) : "投币",
+                    isActive: playerVM.relation.coinCount > 0,
+                    disabled: playerVM.isUpdatingInteraction
+                ) {
+                    playerVM.isPresentingCoinSheet = true
+                }
 
-            pgcActionButton(
-                icon: playerVM.relation.favorited ? "star.fill" : "star",
-                label: stat.favorites > 0 ? BiliNumberFormatter.formatCount(stat.favorites) : "收藏",
-                isActive: playerVM.relation.favorited,
-                disabled: playerVM.isUpdatingInteraction
-            ) {
-                playerVM.openFavSheet()
-            }
+                pgcActionButton(
+                    icon: playerVM.relation.favorited ? "star.fill" : "star",
+                    label: stat.favorites > 0 ? BiliNumberFormatter.formatCount(stat.favorites) : "收藏",
+                    isActive: playerVM.relation.favorited,
+                    disabled: playerVM.isUpdatingInteraction
+                ) {
+                    playerVM.openFavSheet()
+                }
 
-            pgcActionButton(
-                icon: "arrow.down.circle",
-                label: "缓存",
-                isActive: false
-            ) {
-                playerVM.enqueueOfflineDownload()
-            }
+                pgcActionButton(
+                    icon: "arrow.down.circle",
+                    label: "缓存",
+                    isActive: false
+                ) {
+                    playerVM.enqueueOfflineDownload()
+                }
 
-            pgcActionButton(
-                icon: "clock",
-                label: "再看",
-                isActive: false,
-                disabled: playerVM.isUpdatingInteraction
-            ) {
-                Task { await playerVM.addToWatchLater() }
-            }
+                pgcActionButton(
+                    icon: "clock",
+                    label: "再看",
+                    isActive: false,
+                    disabled: playerVM.isUpdatingInteraction
+                ) {
+                    Task { await playerVM.addToWatchLater() }
+                }
 
-            pgcActionButton(
-                icon: "square.and.arrow.up",
-                label: stat.share > 0 ? BiliNumberFormatter.formatCount(stat.share) : "分享",
-                isActive: false
-            ) {
-                playerVM.isPresentingShareSheet = true
+                pgcActionButton(
+                    icon: "square.and.arrow.up",
+                    label: stat.share > 0 ? BiliNumberFormatter.formatCount(stat.share) : "分享",
+                    isActive: false
+                ) {
+                    playerVM.isPresentingShareSheet = true
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -1073,18 +1170,20 @@ struct PgcSeasonDetailView: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .symbolEffect(.bounce, value: reduceMotion ? false : isActive)
                 Text(label)
                     .biliFont(.metric)
                     .contentTransition(.numericText())
                     .lineLimit(1)
             }
-            .foregroundStyle(isActive ? BiliPalette.biliPink : Color.secondary)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(
-                isActive ? BiliPalette.biliPinkSoft : BiliPalette.subtleFill,
-                in: RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
+            .foregroundStyle(isActive ? BiliPalette.biliPink : Color.primary.opacity(0.78))
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .biliGlass(
+                .regular,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous),
+                interactive: true,
+                tint: isActive ? BiliPalette.biliPink.opacity(0.35) : nil
             )
         }
         .buttonStyle(.plain)
@@ -1092,33 +1191,31 @@ struct PgcSeasonDetailView: View {
         .accessibilityLabel(label)
     }
 
-    /// Series / Seasons switcher (when a Bangumi has multiple seasons)
+    /// Series / Seasons switcher with native Liquid Glass capsules
     private func pgcSeasonsStrip(seasons: [PgcSeasonBrief]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(seasons) { season in
-                    let isSelected = season.seasonId == viewModel.detail?.seasonId
-                    Button {
-                        Task { await viewModel.switchSeason(season) }
-                    } label: {
-                        Text(season.seasonTitle)
-                            .biliFont(.controlLabel)
-                            .fontWeight(isSelected ? .semibold : .regular)
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(
-                                isSelected ? Color.accentColor.opacity(0.16) : BiliPalette.subtleFill,
-                                in: Capsule()
-                            )
-                            .overlay {
-                                if isSelected {
-                                    Capsule()
-                                        .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
-                                }
-                            }
+            BiliGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(seasons) { season in
+                        let isSelected = season.seasonId == viewModel.detail?.seasonId
+                        Button {
+                            Task { await viewModel.switchSeason(season) }
+                        } label: {
+                            Text(season.seasonTitle)
+                                .biliFont(.controlLabel)
+                                .fontWeight(isSelected ? .semibold : .regular)
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 6)
+                                .biliGlass(
+                                    .regular,
+                                    in: Capsule(),
+                                    interactive: true,
+                                    tint: isSelected ? Color.accentColor.opacity(0.35) : nil
+                                )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 12)
@@ -1170,9 +1267,7 @@ struct PgcSeasonDetailView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ZStack {
-                                    BiliCachedImage(urlString: ep.cover) {
-                                        Rectangle().fill(BiliPalette.subtleFill)
-                                    }
+                                    BiliCachedImage(urlString: ep.cover)
                                     .frame(width: 156, height: 88)
                                     .biliConcentricClip(fallbackRadius: BiliRadius.cardInner)
 
@@ -1233,49 +1328,54 @@ struct PgcSeasonDetailView: View {
     private var pgcInspectorContent: some View {
         let playerVM = viewModel.playerViewModel
         let activeAid = viewModel.currentEpisode?.aid ?? playerVM.detail?.aid ?? 0
+        let replyCount = viewModel.detail?.stat.reply ?? 0
+        let replyBadge = replyCount > 0 ? BiliNumberFormatter.formatCount(replyCount) : nil
 
         return VStack(spacing: 0) {
-            // Top inspector header matching PiliPlus screenshots 2 & 3
+            // Native macOS Liquid Glass inspector header
             HStack(spacing: 8) {
-                Picker("番剧侧栏", selection: $activeInspectorTab) {
-                    Text(pgcCommentTabTitle).tag(PgcInspectorTab.comments)
-                    Text("播放列表").tag(PgcInspectorTab.playlist)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                BiliFilterChipBar(
+                    options: [
+                        BiliTabOption(id: PgcInspectorTab.comments, title: "评论", badge: replyBadge),
+                        BiliTabOption(id: PgcInspectorTab.playlist, title: "播放列表"),
+                    ],
+                    selection: $activeInspectorTab,
+                    fullWidth: true,
+                    useGlass: true
+                )
 
-                Spacer(minLength: 4)
+                BiliGlassGroup(spacing: 6) {
+                    HStack(spacing: 6) {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                isDanmakuComposerVisible.toggle()
+                            }
+                        } label: {
+                            Text("发弹幕")
+                                .biliFont(.controlLabel)
+                                .foregroundStyle(isDanmakuComposerVisible ? Color.accentColor : Color.primary.opacity(0.82))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .biliGlassButton(prominent: false)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .help("发送弹幕")
 
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                        isDanmakuComposerVisible.toggle()
+                        Button {
+                            playerVM.toggleDanmaku()
+                        } label: {
+                            Image(systemName: playerVM.isDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(playerVM.isDanmakuEnabled ? Color.accentColor : Color.secondary)
+                                .symbolEffect(.bounce, value: reduceMotion ? false : playerVM.isDanmakuEnabled)
+                        }
+                        .biliGlassButton(prominent: false)
+                        .buttonBorderShape(.circle)
+                        .controlSize(.small)
+                        .help(playerVM.isDanmakuEnabled ? "关闭弹幕" : "开启弹幕")
                     }
-                } label: {
-                    Text("发弹幕")
-                        .biliFont(.controlLabel)
-                        .foregroundStyle(isDanmakuComposerVisible ? Color.accentColor : Color.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            isDanmakuComposerVisible ? Color.accentColor.opacity(0.14) : BiliPalette.subtleFill,
-                            in: Capsule()
-                        )
                 }
-                .buttonStyle(.plain)
-                .help("发送弹幕")
-
-                Button {
-                    playerVM.toggleDanmaku()
-                } label: {
-                    Image(systemName: playerVM.isDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(playerVM.isDanmakuEnabled ? Color.accentColor : Color.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(BiliPalette.subtleFill, in: Circle())
-                        .symbolEffect(.bounce, value: reduceMotion ? false : playerVM.isDanmakuEnabled)
-                }
-                .buttonStyle(.plain)
-                .help(playerVM.isDanmakuEnabled ? "关闭弹幕" : "开启弹幕")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -1305,22 +1405,24 @@ struct PgcSeasonDetailView: View {
                                 .biliFont(.controlLabel)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .biliGlassButton(prominent: true)
+                    .buttonBorderShape(.capsule)
                     .controlSize(.small)
                     .disabled(
                         playerVM.danmakuDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || playerVM.isSendingDanmaku
                     )
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(BiliPalette.subtleFill, in: Capsule())
+                .padding(.leading, 12)
+                .padding(.trailing, 5)
+                .padding(.vertical, 5)
+                .biliGlass(.regular, in: Capsule())
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            Divider().opacity(0.4)
+            Divider().opacity(0.35)
 
             Group {
                 switch activeInspectorTab {
@@ -1345,88 +1447,89 @@ struct PgcSeasonDetailView: View {
         }
     }
 
-    private var pgcCommentTabTitle: String {
-        let replyCount = viewModel.detail?.stat.reply ?? 0
-        if replyCount > 0 {
-            return "评论 \(BiliNumberFormatter.formatCount(replyCount))"
-        }
-        return "评论"
-    }
-
     private var pgcPlaylistPanel: some View {
         let episodes = viewModel.activePlaylistEpisodes
         return ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                // Playlist utility bar: top / bottom / locate-current + reverse order (matches PiliPlus screenshot 3)
-                HStack(spacing: 10) {
-                    Button {
-                        if let firstId = episodes.first?.epId {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                proxy.scrollTo(firstId, anchor: .top)
+                // Liquid Glass playlist utility bar: top / bottom / locate-current + reverse order
+                BiliGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 2) {
+                            Button {
+                                if let firstId = episodes.first?.epId {
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                        proxy.scrollTo(firstId, anchor: .top)
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "arrow.up.to.line")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .frame(width: 26, height: 24)
                             }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.to.line")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 26, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("回到顶部")
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("回到顶部")
 
-                    Button {
-                        if let lastId = episodes.last?.epId {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                proxy.scrollTo(lastId, anchor: .bottom)
+                            Button {
+                                if let lastId = episodes.last?.epId {
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                        proxy.scrollTo(lastId, anchor: .bottom)
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "arrow.down.to.line")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .frame(width: 26, height: 24)
                             }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.down.to.line")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 26, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("滚到底部")
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("滚到底部")
 
-                    Button {
-                        if let activeId = viewModel.currentEpisode?.epId {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                proxy.scrollTo(activeId, anchor: .center)
+                            Button {
+                                if let activeId = viewModel.currentEpisode?.epId {
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                        proxy.scrollTo(activeId, anchor: .center)
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "scope")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .frame(width: 26, height: 24)
                             }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("定位到当前播放集")
                         }
-                    } label: {
-                        Image(systemName: "scope")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 26, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("定位到当前播放集")
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .biliGlass(.regular, in: Capsule(), interactive: true)
 
-                    Spacer()
+                        Spacer()
 
-                    Button {
-                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                            viewModel.isReverseOrder.toggle()
+                        Button {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                viewModel.isReverseOrder.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(viewModel.isReverseOrder ? "倒序" : "正序")
+                                    .biliFont(.meta)
+                            }
+                            .foregroundStyle(viewModel.isReverseOrder ? Color.accentColor : Color.primary.opacity(0.8))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .biliGlass(
+                                .regular,
+                                in: Capsule(),
+                                interactive: true,
+                                tint: viewModel.isReverseOrder ? Color.accentColor.opacity(0.32) : nil
+                            )
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(viewModel.isReverseOrder ? "倒序" : "正序")
-                                .biliFont(.meta)
-                        }
-                        .foregroundStyle(viewModel.isReverseOrder ? Color.accentColor : Color.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            viewModel.isReverseOrder ? Color.accentColor.opacity(0.14) : BiliPalette.subtleFill,
-                            in: Capsule()
-                        )
+                        .buttonStyle(.plain)
+                        .help(viewModel.isReverseOrder ? "切换为正序" : "切换为倒序")
                     }
-                    .buttonStyle(.plain)
-                    .help(viewModel.isReverseOrder ? "切换为正序" : "切换为倒序")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -1452,8 +1555,23 @@ struct PgcSeasonDetailView: View {
                             }
                         }
                         .padding(10)
+                        .biliHideEnclosingScrollbars()
                     }
+                    .scrollIndicators(.hidden)
                     .biliScrollEdgeEffect(.soft)
+                    .onAppear {
+                        if let activeId = viewModel.currentEpisode?.epId {
+                            DispatchQueue.main.async {
+                                proxy.scrollTo(activeId, anchor: .center)
+                            }
+                        }
+                    }
+                    .onChange(of: viewModel.currentEpisode?.epId) { _, newId in
+                        guard let newId else { return }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                            proxy.scrollTo(newId, anchor: .center)
+                        }
+                    }
                 }
             }
         }
@@ -1471,9 +1589,7 @@ struct PgcSeasonDetailView: View {
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 ZStack {
-                    BiliCachedImage(urlString: ep.cover) {
-                        Rectangle().fill(BiliPalette.subtleFill)
-                    }
+                    BiliCachedImage(urlString: ep.cover)
                     .frame(width: 128, height: 72)
                     .biliConcentricClip(fallbackRadius: BiliRadius.cardInner)
 

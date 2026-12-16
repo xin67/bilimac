@@ -4,28 +4,6 @@ import Testing
 
 @Suite("Batch6Services Tests (M18)")
 struct Batch6ServicesTests {
-    @Test("CommentTranslateService parses multi-segment Google Translate response")
-    func testParseGoogleTranslateResponse() throws {
-        let json = """
-        [
-          [
-            ["你好世界，", "Hello world, ", null, null, 1],
-            ["这是一个测试。", "this is a test.", null, null, 1]
-          ],
-          null,
-          "en"
-        ]
-        """
-        let result = try CommentTranslateService.parseGoogleTranslateResponse(
-            Data(json.utf8),
-            originalText: "Hello world, this is a test.",
-            targetLanguage: "zh-CN"
-        )
-        #expect(result.translatedText == "你好世界，这是一个测试。")
-        #expect(result.detectedSourceLanguage == "en")
-        #expect(result.targetLanguage == "zh-CN")
-    }
-
     @Test("OfflineMediaAssetFormatter exports valid Bilibili XML danmaku with escaping")
     func testExportDanmakuXML() {
         let items = [

@@ -163,11 +163,11 @@ struct AboutAndUpdateSheetView: View {
     @State private var isChecking = false
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "20261216"
     }
 
     private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "100"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "20261216"
     }
 
     var body: some View {

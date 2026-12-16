@@ -227,6 +227,20 @@ private struct BiliScrollEdgeEffectModifier: ViewModifier {
     }
 }
 
+private struct BiliScrollEdgeEffectHiddenModifier: ViewModifier {
+    let hidden: Bool
+    let edges: Edge.Set
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.scrollEdgeEffectHidden(hidden, for: edges)
+        } else {
+            content
+        }
+    }
+}
+
 private struct BiliBackgroundExtensionModifier: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -347,6 +361,10 @@ public extension View {
 
     func biliScrollEdgeEffect(_ style: BiliScrollEdgeStyle = .soft, for edges: Edge.Set = .all) -> some View {
         modifier(BiliScrollEdgeEffectModifier(style: style, edges: edges))
+    }
+
+    func biliScrollEdgeEffectHidden(_ hidden: Bool = true, for edges: Edge.Set = .all) -> some View {
+        modifier(BiliScrollEdgeEffectHiddenModifier(hidden: hidden, edges: edges))
     }
 
     func biliSafeAreaBar<BarContent: View>(

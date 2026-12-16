@@ -92,6 +92,12 @@ private struct DynamicFeedResponsePayload: Decodable, Sendable {
                     struct Draw: Decodable, Sendable {
                         struct DrawItem: Decodable, Sendable {
                             let src: String?
+                            let liveURL: String?
+
+                            private enum CodingKeys: String, CodingKey {
+                                case src
+                                case liveURL = "live_url"
+                            }
                         }
                         let items: [DrawItem]?
                     }
@@ -108,28 +114,114 @@ private struct DynamicFeedResponsePayload: Decodable, Sendable {
                         }
                         struct Pic: Decodable, Sendable {
                             let url: String?
+                            let liveURL: String?
+
+                            private enum CodingKeys: String, CodingKey {
+                                case url
+                                case liveURL = "live_url"
+                            }
                         }
                         let title: String?
                         let summary: Summary?
                         let pics: [Pic]?
+                        let jumpURL: String?
+                        let foldAction: [String]?
+
+                        private enum CodingKeys: String, CodingKey {
+                            case title
+                            case summary
+                            case pics
+                            case jumpURL = "jump_url"
+                            case foldAction = "fold_action"
+                        }
+                    }
+
+                    struct Article: Decodable, Sendable {
+                        let id: FlexibleInt64?
+                        let title: String?
+                        let desc: String?
+                        let covers: [String]?
+                        let jumpURL: String?
+
+                        private enum CodingKeys: String, CodingKey {
+                            case id
+                            case title
+                            case desc
+                            case covers
+                            case jumpURL = "jump_url"
+                        }
+                    }
+
+                    struct LiveRcmd: Decodable, Sendable {
+                        let content: String?
+                    }
+
+                    struct Pgc: Decodable, Sendable {
+                        struct Stat: Decodable, Sendable {
+                            let play: FlexibleInt64?
+                            let danmaku: FlexibleInt64?
+                        }
+                        let epid: FlexibleInt64?
+                        let seasonId: FlexibleInt64?
+                        let title: String?
+                        let cover: String?
+                        let stat: Stat?
+
+                        private enum CodingKeys: String, CodingKey {
+                            case epid
+                            case seasonId = "season_id"
+                            case title
+                            case cover
+                            case stat
+                        }
                     }
 
                     let type: String?
                     let archive: Archive?
                     let draw: Draw?
                     let opus: Opus?
+                    let article: Article?
+                    let liveRcmd: LiveRcmd?
+                    let pgc: Pgc?
+
+                    private enum CodingKeys: String, CodingKey {
+                        case type
+                        case archive
+                        case draw
+                        case opus
+                        case article
+                        case liveRcmd = "live_rcmd"
+                        case pgc
+                    }
+                }
+
+                struct Topic: Decodable, Sendable {
+                    let name: String?
                 }
 
                 let desc: Desc?
                 let major: Major?
+                let topic: Topic?
+            }
+
+            struct StatModule: Decodable, Sendable {
+                struct CountItem: Decodable, Sendable {
+                    let count: FlexibleInt64?
+                    let status: Bool?
+                }
+                let forward: CountItem?
+                let comment: CountItem?
+                let like: CountItem?
             }
 
             let moduleAuthor: AuthorModule?
             let moduleDynamic: DynamicModule?
+            let moduleStat: StatModule?
 
             private enum CodingKeys: String, CodingKey {
                 case moduleAuthor = "module_author"
                 case moduleDynamic = "module_dynamic"
+                case moduleStat = "module_stat"
             }
         }
 
@@ -452,6 +544,39 @@ public struct DynamicService: Sendable {
         return payload.dynIdStr ?? ""
     }
 
+    public func likeDynamic(dynIdStr: String, isLike: Bool) async throws {
+        guard !dynIdStr.isEmpty else {
+            throw BiliAPIError.apiError(code: -400, message: "无效的动态 ID")
+        }
+        guard let creds = try await client.router.credentials(for: .main),
+              creds.isLoggedIn,
+              !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/dynamic/feed/dyn/thumb") else {
+            throw BiliAPIError.invalidURL
+        }
+        let form = [
+            "dyn_id_str=\(BiliCrypto.rfc3986Encode(dynIdStr))",
+            "up=\(isLike ? 1 : 2)",
+            "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))",
+        ].joined(separator: "&")
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: [
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Referer": "\(BiliHost.web)/",
+            ],
+            body: Data(form.utf8),
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
     public func fetchUnreadCount() async throws -> Int {
         guard (try? await client.router.hasLoggedInCredentials(for: .main)) == true else {
             return 0
@@ -500,15 +625,31 @@ public struct DynamicService: Sendable {
             let dynRaw = raw.modules?.moduleDynamic
             let major = dynRaw?.major
 
+            let opusTitle = (major?.opus?.title ?? major?.article?.title ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let opusJumpURL = (major?.opus?.jumpURL ?? major?.article?.jumpURL ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let foldHasFullText = major?.opus?.foldAction?.contains("全文") == true
+            let extractedCvId = major?.article?.id?.value
+                ?? Self.extractCvId(from: opusJumpURL)
+                ?? ((raw.basic?.commentType == 12) ? Int64(raw.basic?.commentIdStr ?? "") : nil)
+                ?? 0
+            let isOpusOrArticle = (raw.type == "DYNAMIC_TYPE_ARTICLE")
+                || extractedCvId > 0
+                || !opusTitle.isEmpty
+                || author.pubAction.contains("文章")
+                || foldHasFullText
+
             let textCandidates: [String?] = [
                 dynRaw?.desc?.text,
                 major?.opus?.summary?.text,
-                major?.opus?.title,
+                major?.article?.desc,
                 major?.archive?.desc,
             ]
-            let bodyText = textCandidates
+            let rawBodyText = textCandidates
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .first(where: { !$0.isEmpty }) ?? ""
+            let bodyText = isOpusOrArticle ? Self.sanitizeOpusSummary(rawBodyText) : rawBodyText
 
             let emotes = Self.extractEmotes(
                 descNodes: dynRaw?.desc?.richTextNodes,
@@ -533,27 +674,74 @@ public struct DynamicService: Sendable {
                         )
                     )
                 }
+            } else if let pgc = major?.pgc, (pgc.epid?.value ?? 0) > 0 || (pgc.seasonId?.value ?? 0) > 0 {
+                linkedVideo = VideoCardItem(
+                    bvid: "",
+                    aid: 0,
+                    title: pgc.title ?? "",
+                    pic: pgc.cover ?? "",
+                    duration: 0,
+                    owner: VideoOwner(mid: author.mid, name: author.name, face: author.face),
+                    stat: VideoStat(
+                        view: pgc.stat?.play?.value ?? 0,
+                        danmaku: pgc.stat?.danmaku?.value ?? 0
+                    ),
+                    epId: pgc.epid?.value ?? 0,
+                    seasonId: pgc.seasonId?.value ?? 0
+                )
             }
 
+            let liveRoom = Self.parseLiveRcmd(major?.liveRcmd?.content, author: author)
+
             var images: [String] = []
+            var livePhotoURLs: [String: String] = [:]
             if let opusPics = major?.opus?.pics {
-                images.append(contentsOf: opusPics.compactMap(\.url).filter { !$0.isEmpty })
+                for pic in opusPics {
+                    guard let url = pic.url, !url.isEmpty else { continue }
+                    images.append(url)
+                    if let live = pic.liveURL, !live.isEmpty {
+                        livePhotoURLs[url] = live
+                    }
+                }
+            } else if let articleCovers = major?.article?.covers {
+                for cover in articleCovers where !cover.isEmpty {
+                    images.append(cover)
+                }
             } else if let drawItems = major?.draw?.items {
-                images.append(contentsOf: drawItems.compactMap(\.src).filter { !$0.isEmpty })
+                for drawItem in drawItems {
+                    guard let src = drawItem.src, !src.isEmpty else { continue }
+                    images.append(src)
+                    if let live = drawItem.liveURL, !live.isEmpty {
+                        livePhotoURLs[src] = live
+                    }
+                }
             }
 
             let origItem = raw.orig.flatMap { Self.mapOrigItem($0) }
+            let statModule = raw.modules?.moduleStat
+            let topicName = (dynRaw?.topic?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
             return DynamicFeedItem(
                 idStr: idStr,
                 type: raw.type ?? "",
                 author: author,
                 text: bodyText,
+                opusTitle: opusTitle,
+                opusJumpURL: opusJumpURL,
+                articleCvId: extractedCvId,
+                hasFullOpus: foldHasFullText || (major?.type == "MAJOR_TYPE_OPUS" && isOpusOrArticle),
+                topicName: topicName,
                 emotes: emotes,
                 video: linkedVideo,
+                liveRoom: liveRoom,
                 images: images,
+                livePhotoURLs: livePhotoURLs,
                 commentIdStr: raw.basic?.commentIdStr ?? "",
-                commentType: raw.basic?.commentType ?? (linkedVideo != nil ? 1 : 17),
+                commentType: raw.basic?.commentType ?? (linkedVideo != nil ? 1 : (extractedCvId > 0 ? 12 : 17)),
+                forwardCount: statModule?.forward?.count?.value ?? 0,
+                commentCount: statModule?.comment?.count?.value ?? 0,
+                likeCount: statModule?.like?.count?.value ?? 0,
+                isLiked: statModule?.like?.status ?? false,
                 orig: origItem
             )
         }
@@ -615,10 +803,23 @@ public struct DynamicService: Sendable {
         }
 
         var images: [String] = []
+        var livePhotoURLs: [String: String] = [:]
         if let opusPics = major?.opus?.pics {
-            images.append(contentsOf: opusPics.compactMap(\.url).filter { !$0.isEmpty })
+            for pic in opusPics {
+                guard let url = pic.url, !url.isEmpty else { continue }
+                images.append(url)
+                if let live = pic.liveURL, !live.isEmpty {
+                    livePhotoURLs[url] = live
+                }
+            }
         } else if let drawItems = major?.draw?.items {
-            images.append(contentsOf: drawItems.compactMap(\.src).filter { !$0.isEmpty })
+            for drawItem in drawItems {
+                guard let src = drawItem.src, !src.isEmpty else { continue }
+                images.append(src)
+                if let live = drawItem.liveURL, !live.isEmpty {
+                    livePhotoURLs[src] = live
+                }
+            }
         }
 
         guard !bodyText.isEmpty || linkedVideo != nil || !images.isEmpty || !author.name.isEmpty else {
@@ -632,7 +833,8 @@ public struct DynamicService: Sendable {
             text: bodyText,
             emotes: emotes,
             video: linkedVideo,
-            images: images
+            images: images,
+            livePhotoURLs: livePhotoURLs
         )
     }
 
@@ -659,5 +861,66 @@ public struct DynamicService: Sendable {
             }
         }
         return result
+    }
+
+    private static func extractCvId(from jumpURL: String) -> Int64? {
+        guard !jumpURL.isEmpty,
+              let regex = try? NSRegularExpression(pattern: #"/read/cv(\d+)"#) else {
+            return nil
+        }
+        let ns = jumpURL as NSString
+        guard let match = regex.firstMatch(in: jumpURL, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges > 1 else {
+            return nil
+        }
+        return Int64(ns.substring(with: match.range(at: 1)))
+    }
+
+    private static func parseLiveRcmd(_ contentJSON: String?, author: DynamicAuthor) -> LiveRoomCard? {
+        guard let raw = contentJSON?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let info = obj["live_play_info"] as? [String: Any] else {
+            return nil
+        }
+        let roomId = (info["room_id"] as? NSNumber)?.int64Value ?? 0
+        guard roomId > 0 else { return nil }
+        let uid = (info["uid"] as? NSNumber)?.int64Value ?? author.mid
+        let title = (info["title"] as? String) ?? "直播间 \(roomId)"
+        let cover = (info["cover"] as? String) ?? ""
+        let areaName = (info["area_name"] as? String) ?? ""
+        let parentAreaName = (info["parent_area_name"] as? String) ?? ""
+        let watchedDict = info["watched_show"] as? [String: Any]
+        let watchedNum = (watchedDict?["num"] as? NSNumber)?.int64Value
+            ?? (info["online"] as? NSNumber)?.int64Value
+            ?? 0
+        return LiveRoomCard(
+            roomId: roomId,
+            uid: uid,
+            title: title,
+            uname: author.name,
+            face: author.face,
+            cover: cover,
+            areaName: areaName,
+            parentAreaName: parentAreaName,
+            online: watchedNum
+        )
+    }
+
+    /// Strips raw `[图片]` placeholder lines that Bilibili injects into Opus summary text.
+    private static func sanitizeOpusSummary(_ raw: String) -> String {
+        let lines = raw.components(separatedBy: .newlines)
+        var cleaned: [String] = []
+        for line in lines {
+            let trimmed = line
+                .replacingOccurrences(of: "[图片]", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == "..." || trimmed == "…" {
+                continue
+            }
+            cleaned.append(trimmed)
+        }
+        return cleaned.joined(separator: "\n")
     }
 }

@@ -1,5 +1,15 @@
 import SwiftUI
 
+public struct DanmakuHitResult: Equatable, Sendable {
+    public let entry: DanmakuEntry
+    public let frame: CGRect
+
+    public init(entry: DanmakuEntry, frame: CGRect) {
+        self.entry = entry
+        self.frame = frame
+    }
+}
+
 @MainActor
 public final class DanmakuOverlayController {
     private var scheduler = DanmakuTrackScheduler()
@@ -7,6 +17,10 @@ public final class DanmakuOverlayController {
     private var anchorWallClock: Date = Date()
     private var playbackRate: Double = 1.0
     private var isPlaying: Bool = false
+    private var lastSyncedTime: Double = -1
+    private var lastSyncedChangeDate: Date = .distantPast
+    private var lastViewportSize: CGSize = .zero
+    private var lastRenderedItems: [ActiveDanmaku] = []
 
     public var totalEntryCount: Int {
         scheduler.totalEntryCount
@@ -16,6 +30,7 @@ public final class DanmakuOverlayController {
 
     public func loadEntries(_ entries: [DanmakuEntry]) {
         scheduler.loadEntries(entries)
+        lastRenderedItems.removeAll()
     }
 
     public func mergeEntries(_ entries: [DanmakuEntry], currentTime: Double) {
@@ -24,27 +39,89 @@ public final class DanmakuOverlayController {
 
     public func syncClock(currentTime: Double, isPlaying: Bool, playbackRate: Float) {
         let now = Date()
-        if abs(currentTime - interpolatedTime(at: now)) > 1.2 {
-            scheduler.reset(to: currentTime)
-        }
-        self.anchorTime = max(0, currentTime)
-        self.anchorWallClock = now
-        self.isPlaying = isPlaying
+        let clampedTime = max(0, currentTime)
         self.playbackRate = Double(max(0.25, playbackRate))
+
+        if !isPlaying {
+            if abs(clampedTime - anchorTime) > 1.2 {
+                scheduler.reset(to: clampedTime)
+                lastRenderedItems.removeAll()
+            }
+            self.anchorTime = clampedTime
+            self.anchorWallClock = now
+            self.isPlaying = false
+            self.lastSyncedTime = clampedTime
+            self.lastSyncedChangeDate = now
+            return
+        }
+
+        let timeMoved = abs(clampedTime - lastSyncedTime) > 0.005
+        if timeMoved {
+            if abs(clampedTime - interpolatedTime(at: now)) > 1.2 {
+                scheduler.reset(to: clampedTime)
+                lastRenderedItems.removeAll()
+            }
+            self.anchorTime = clampedTime
+            self.anchorWallClock = now
+            self.isPlaying = true
+            self.lastSyncedTime = clampedTime
+            self.lastSyncedChangeDate = now
+        } else {
+            // Player clock has not advanced since the last sync (e.g. still loading or buffering).
+            // Freeze interpolation instead of resetting anchorTime backwards every tick.
+            if now.timeIntervalSince(lastSyncedChangeDate) > 0.35 || clampedTime <= 0.005 {
+                self.isPlaying = false
+                self.anchorTime = clampedTime
+                self.anchorWallClock = now
+            }
+        }
     }
 
     public func reset(to time: Double) {
         let clamped = max(0, time)
         anchorTime = clamped
         anchorWallClock = Date()
+        lastSyncedTime = clamped
+        lastSyncedChangeDate = anchorWallClock
         scheduler.reset(to: clamped)
+        lastRenderedItems.removeAll()
     }
 
     public func clear() {
         anchorTime = 0
         anchorWallClock = Date()
         isPlaying = false
+        lastSyncedTime = -1
+        lastSyncedChangeDate = .distantPast
         scheduler.clear()
+        lastViewportSize = .zero
+        lastRenderedItems.removeAll()
+    }
+
+    /// Hit-tests currently visible danmaku at `point` (in the overlay's local coordinate space).
+    /// Returns the topmost matching `DanmakuHitResult` if any active danmaku bounds contain the tap.
+    public func hitTest(at point: CGPoint, in viewportSize: CGSize) -> DanmakuHitResult? {
+        let items = lastRenderedItems
+        guard !items.isEmpty else { return nil }
+        let width = Double(viewportSize.width > 0 ? viewportSize.width : lastViewportSize.width)
+        guard width > 0 else { return nil }
+
+        let currentTime = interpolatedTime(at: Date())
+        for item in items.reversed() {
+            guard !item.isExpired(at: currentTime) else { continue }
+            let x = item.xPosition(at: currentTime, viewportWidth: width)
+            let y = item.yPosition
+            let rect = CGRect(
+                x: x,
+                y: y,
+                width: item.estimatedWidth,
+                height: max(24.0, item.fontSize * 1.35)
+            )
+            if rect.insetBy(dx: -8, dy: -6).contains(point) {
+                return DanmakuHitResult(entry: item.entry, frame: rect)
+            }
+        }
+        return nil
     }
 
     fileprivate func interpolatedTime(at date: Date) -> Double {
@@ -60,6 +137,8 @@ public final class DanmakuOverlayController {
     ) -> (time: Double, items: [ActiveDanmaku]) {
         let time = interpolatedTime(at: date)
         let items = scheduler.advance(to: time, viewportSize: viewportSize, config: config)
+        lastViewportSize = viewportSize
+        lastRenderedItems = items
         return (time, items)
     }
 }
@@ -70,19 +149,22 @@ public struct DanmakuOverlayView: View {
     public let isPlaying: Bool
     public let maskController: DanmakuPortraitMaskController?
     public let isVideoAspectFill: Bool
+    public let selectedDanmakuID: Int64?
 
     public init(
         controller: DanmakuOverlayController,
         config: DanmakuRenderConfig,
         isPlaying: Bool,
         maskController: DanmakuPortraitMaskController? = nil,
-        isVideoAspectFill: Bool = false
+        isVideoAspectFill: Bool = false,
+        selectedDanmakuID: Int64? = nil
     ) {
         self.controller = controller
         self.config = config
         self.isPlaying = isPlaying
         self.maskController = maskController
         self.isVideoAspectFill = isVideoAspectFill
+        self.selectedDanmakuID = selectedDanmakuID
     }
 
     public var body: some View {
@@ -101,6 +183,19 @@ public struct DanmakuOverlayView: View {
                     let x = item.xPosition(at: snapshot.time, viewportWidth: viewportWidth)
                     let y = item.yPosition
                     let font = Font.system(size: item.fontSize, weight: .semibold)
+
+                    if let selectedID = selectedDanmakuID, item.entry.id == selectedID {
+                        let pillRect = CGRect(
+                            x: x - 6,
+                            y: y - 3,
+                            width: item.estimatedWidth + 12,
+                            height: max(24.0, item.fontSize * 1.35) + 4
+                        )
+                        let pillPath = Path(roundedRect: pillRect, cornerRadius: 8)
+                        context.fill(pillPath, with: .color(Color.accentColor.opacity(0.28)))
+                        context.stroke(pillPath, with: .color(Color.accentColor.opacity(0.95)), lineWidth: 1.4)
+                    }
+
                     let shadowText = Text(item.entry.text)
                         .font(font)
                         .foregroundColor(shadowColor)

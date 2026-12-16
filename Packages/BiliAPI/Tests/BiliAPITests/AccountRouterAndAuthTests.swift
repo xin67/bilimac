@@ -450,4 +450,73 @@ struct AccountRouterAndAuthTests {
         #expect(countLock.withLock { logoutBodyCaptured } == "biliCSRF=csrf_777")
         #expect(try await store.load(for: .main) == nil)
     }
+
+    @Test("Multi-account pool supports independent per-role binding, explicit anonymous override, and Set-Cookie guard")
+    func multiAccountPoolAndRoleIsolation() async throws {
+        let store = InMemoryCredentialStore()
+        let router = AccountRouter(credentialStore: store)
+
+        let mainCreds = BiliCredentials(
+            mid: 1001,
+            accessKey: "ak_main",
+            cookies: ["SESSDATA": "sess_main", "bili_jct": "jct_main", "DedeUserID": "1001"]
+        )
+        let rcmdCreds = BiliCredentials(
+            mid: 2002,
+            accessKey: "ak_rcmd",
+            cookies: ["SESSDATA": "sess_rcmd", "bili_jct": "jct_rcmd", "DedeUserID": "2002"]
+        )
+        let videoCreds = BiliCredentials(
+            mid: 3003,
+            accessKey: "ak_video",
+            cookies: ["SESSDATA": "sess_video", "bili_jct": "jct_video", "DedeUserID": "3003"]
+        )
+
+        try await router.saveCredentials(mainCreds, for: .main)
+        try await router.saveAccountToPool(rcmdCreds)
+        try await router.saveAccountToPool(videoCreds)
+
+        let pool = try await router.accountPool()
+        #expect(pool.map(\.mid) == [1001, 2002, 3003])
+
+        // Bind independent accounts to recommend & video, and explicit anonymous to heartbeat
+        try await router.assignAccount(mid: 2002, to: .recommend)
+        try await router.assignAccount(mid: 3003, to: .video)
+        try await router.setRoleAnonymous(.heartbeat)
+
+        let testURL = URL(string: "\(BiliHost.api)/x/web-interface/nav")!
+        let mainReq = try await router.prepareRequest(url: testURL, role: .main)
+        let rcmdReq = try await router.prepareRequest(url: testURL, role: .recommend)
+        let videoReq = try await router.prepareRequest(url: testURL, role: .video)
+        let hbNavReq = try await router.prepareRequest(url: testURL, role: .heartbeat)
+
+        #expect((mainReq.value(forHTTPHeaderField: "Cookie") ?? "").contains("SESSDATA=sess_main"))
+        #expect((rcmdReq.value(forHTTPHeaderField: "Cookie") ?? "").contains("SESSDATA=sess_rcmd"))
+        #expect((videoReq.value(forHTTPHeaderField: "Cookie") ?? "").contains("SESSDATA=sess_video"))
+        // Explicit anonymous override must NOT fall back to main account
+        #expect(!(hbNavReq.value(forHTTPHeaderField: "Cookie") ?? "").contains("SESSDATA="))
+
+        // Heartbeat report must throw unauthenticated in anonymous mode
+        let heartbeatURL = URL(string: "\(BiliHost.api)/x/click-interface/web/heartbeat")!
+        await #expect(throws: BiliAPIError.unauthenticated) {
+            _ = try await router.prepareRequest(url: heartbeatURL, method: .post, role: .heartbeat)
+        }
+
+        // Set-Cookie response on anonymous-override role must NOT clobber its anonymous override status
+        let fakeResponse = HTTPURLResponse(
+            url: testURL,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Set-Cookie": "b_nut=999999; Path=/"]
+        )!
+        try await router.captureSetCookies(from: fakeResponse, for: .heartbeat)
+        #expect(try await router.credentials(for: .heartbeat)?.isAnonymousOverride == true)
+
+        // Switching recommend to followMain clears its direct override and falls back to main
+        try await router.setRoleFollowMain(.recommend)
+        try await router.captureSetCookies(from: fakeResponse, for: .recommend)
+        #expect(try await router.credentials(for: .recommend) == nil)
+        let rcmdFollowReq = try await router.prepareRequest(url: testURL, role: .recommend)
+        #expect((rcmdFollowReq.value(forHTTPHeaderField: "Cookie") ?? "").contains("SESSDATA=sess_main"))
+    }
 }

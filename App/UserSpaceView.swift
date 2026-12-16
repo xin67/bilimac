@@ -330,12 +330,28 @@ final class UserSpaceViewModel {
 
 struct UserSpaceView: View {
     @State private var viewModel: UserSpaceViewModel
+    private let currentUserMid: Int64
+    private let onOpenVideo: ((VideoCardItem) -> Void)?
+    private let onOpenPgc: ((PgcCardItem) -> Void)?
     @State private var isPresentingExtendedTabs = false
     @State private var isPresentingEditProfile = false
     @State private var isPresentingM27Extras = false
 
-    init(route: UserSpaceRoute, client: BiliClient) {
+    private var isSelfSpace: Bool {
+        currentUserMid > 0 && currentUserMid == viewModel.route.mid
+    }
+
+    init(
+        route: UserSpaceRoute,
+        client: BiliClient,
+        currentUserMid: Int64 = 0,
+        onOpenVideo: ((VideoCardItem) -> Void)? = nil,
+        onOpenPgc: ((PgcCardItem) -> Void)? = nil
+    ) {
         _viewModel = State(initialValue: UserSpaceViewModel(route: route, client: client))
+        self.currentUserMid = currentUserMid
+        self.onOpenVideo = onOpenVideo
+        self.onOpenPgc = onOpenPgc
     }
 
     var body: some View {
@@ -409,10 +425,12 @@ struct UserSpaceView: View {
                     Label("更多空间内容", systemImage: "square.grid.2x2")
                 }
 
-                Button {
-                    isPresentingEditProfile = true
-                } label: {
-                    Label("编辑资料", systemImage: "pencil.circle")
+                if isSelfSpace {
+                    Button {
+                        isPresentingEditProfile = true
+                    } label: {
+                        Label("编辑资料", systemImage: "pencil.circle")
+                    }
                 }
 
                 Button {
@@ -449,14 +467,23 @@ struct UserSpaceView: View {
                 mid: viewModel.route.mid,
                 uname: viewModel.displayName,
                 service: viewModel.spaceService,
-                onSelectVideo: { _ in }
+                onSelectVideo: { video in
+                    onOpenVideo?(video)
+                },
+                onSelectPgc: { pgc in
+                    onOpenPgc?(pgc)
+                }
             )
         }
         .sheet(isPresented: $isPresentingEditProfile) {
             EditProfileSheetView(
                 service: viewModel.spaceService,
                 uname: viewModel.displayName,
-                sign: viewModel.profile?.sign ?? ""
+                sign: viewModel.profile?.sign ?? "",
+                sex: viewModel.profile?.sex ?? "保密",
+                onSaved: {
+                    Task { await viewModel.loadProfile() }
+                }
             )
         }
         .sheet(isPresented: $isPresentingM27Extras) {
@@ -562,45 +589,55 @@ struct UserSpaceView: View {
 
                 BiliGlassGroup(spacing: 8) {
                     HStack(spacing: BiliSpacing.sm) {
-                        let isFollowed = viewModel.profile?.isFollowed == true
-                        Button {
-                            Task { await viewModel.toggleFollow() }
-                        } label: {
-                            Label(
-                                isFollowed ? "已关注" : "关注",
-                                systemImage: isFollowed ? "checkmark" : "plus"
-                            )
-                        }
-                        .biliGlassButton(prominent: !isFollowed)
-                        .tint(isFollowed ? nil : BiliPalette.biliPink)
-                        .buttonBorderShape(.capsule)
-                        .disabled(viewModel.isUpdatingFollow)
-
-                        Menu {
+                        if isSelfSpace {
                             Button {
-                                Task { await viewModel.openFollowTagsSheet() }
+                                isPresentingEditProfile = true
                             } label: {
-                                Label("设置关注分组", systemImage: "tag")
+                                Label("编辑资料", systemImage: "pencil")
                             }
-
-                            Divider()
-
-                            Button(role: viewModel.isBlocked ? nil : .destructive) {
-                                Task { await viewModel.toggleBlock() }
+                            .biliGlassButton(prominent: false)
+                            .buttonBorderShape(.capsule)
+                        } else {
+                            let isFollowed = viewModel.profile?.isFollowed == true
+                            Button {
+                                Task { await viewModel.toggleFollow() }
                             } label: {
                                 Label(
-                                    viewModel.isBlocked ? "取消拉黑" : "拉黑该 UP 主",
-                                    systemImage: viewModel.isBlocked ? "hand.raised" : "hand.raised.slash"
+                                    isFollowed ? "已关注" : "关注",
+                                    systemImage: isFollowed ? "checkmark" : "plus"
                                 )
                             }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.title3)
-                                .foregroundStyle(.white)
+                            .biliGlassButton(prominent: !isFollowed)
+                            .tint(isFollowed ? nil : BiliPalette.biliPink)
+                            .buttonBorderShape(.capsule)
+                            .disabled(viewModel.isUpdatingFollow)
+
+                            Menu {
+                                Button {
+                                    Task { await viewModel.openFollowTagsSheet() }
+                                } label: {
+                                    Label("设置关注分组", systemImage: "tag")
+                                }
+
+                                Divider()
+
+                                Button(role: viewModel.isBlocked ? nil : .destructive) {
+                                    Task { await viewModel.toggleBlock() }
+                                } label: {
+                                    Label(
+                                        viewModel.isBlocked ? "取消拉黑" : "拉黑该 UP 主",
+                                        systemImage: viewModel.isBlocked ? "hand.raised" : "hand.raised.slash"
+                                    )
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.title3)
+                                    .foregroundStyle(.white)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .accessibilityLabel("更多空间操作")
                         }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .accessibilityLabel("更多空间操作")
                     }
                 }
                 .environment(\.colorScheme, .dark)
@@ -771,6 +808,7 @@ struct UserSpaceView: View {
                 systemImage: "film.stack",
                 description: Text(viewModel.videoKeyword.isEmpty ? "该 UP 主还没有公开视频投稿。" : "未找到与「\(viewModel.videoKeyword)」匹配的投稿。")
             )
+            .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
             .padding(.vertical, BiliSpacing.lg)
         } else {
             LazyVGrid(
@@ -823,6 +861,7 @@ struct UserSpaceView: View {
             .padding(.vertical, BiliSpacing.lg)
         } else if viewModel.seasons.isEmpty {
             ContentUnavailableView("暂无合集与视频列表", systemImage: "rectangle.stack")
+                .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
                 .padding(.vertical, BiliSpacing.lg)
         } else {
             LazyVStack(alignment: .leading, spacing: BiliSpacing.lg) {
@@ -917,6 +956,7 @@ struct UserSpaceView: View {
                 systemImage: "dollarsign.circle",
                 description: Text("该 UP 主可能未公开投币记录或近期未投币。")
             )
+            .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
             .padding(.vertical, BiliSpacing.lg)
         } else {
             LazyVGrid(
@@ -966,6 +1006,7 @@ struct UserSpaceView: View {
                 systemImage: "text.bubble",
                 description: Text("该 UP 主暂时没有公开动态。")
             )
+            .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
             .padding(.vertical, BiliSpacing.lg)
         } else {
             LazyVStack(alignment: .leading, spacing: BiliSpacing.md) {

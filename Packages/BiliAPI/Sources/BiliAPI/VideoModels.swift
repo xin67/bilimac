@@ -94,6 +94,7 @@ public struct VideoCardItem: Sendable, Equatable, Hashable, Identifiable {
     public let stat: VideoStat
     public let epId: Int64
     public let seasonId: Int64
+    public let isFollowed: Bool
 
     public init(
         bvid: String,
@@ -106,7 +107,8 @@ public struct VideoCardItem: Sendable, Equatable, Hashable, Identifiable {
         owner: VideoOwner,
         stat: VideoStat = VideoStat(),
         epId: Int64 = 0,
-        seasonId: Int64 = 0
+        seasonId: Int64 = 0,
+        isFollowed: Bool = false
     ) {
         self.bvid = bvid
         self.aid = aid
@@ -119,6 +121,7 @@ public struct VideoCardItem: Sendable, Equatable, Hashable, Identifiable {
         self.stat = stat
         self.epId = epId
         self.seasonId = seasonId
+        self.isFollowed = isFollowed
     }
 }
 
@@ -453,6 +456,7 @@ public struct PlayStreamInfo: Sendable, Equatable {
     public let supportFormats: [PlaySupportFormat]
     public let dash: DashInfo?
     public let durl: [DurlStream]
+    public let lastPlayTimeMs: Int64
 
     public init(
         quality: Int,
@@ -460,7 +464,8 @@ public struct PlayStreamInfo: Sendable, Equatable {
         acceptDescription: [String],
         supportFormats: [PlaySupportFormat] = [],
         dash: DashInfo?,
-        durl: [DurlStream] = []
+        durl: [DurlStream] = [],
+        lastPlayTimeMs: Int64 = 0
     ) {
         self.quality = quality
         self.acceptQuality = acceptQuality
@@ -468,6 +473,7 @@ public struct PlayStreamInfo: Sendable, Equatable {
         self.supportFormats = supportFormats
         self.dash = dash
         self.durl = durl
+        self.lastPlayTimeMs = lastPlayTimeMs
     }
 }
 
@@ -477,6 +483,7 @@ public enum SearchOrder: String, Sendable, CaseIterable, Identifiable {
     case pubdate
     case dm
     case stow
+    case scores
 
     public var id: String { rawValue }
 
@@ -492,6 +499,8 @@ public enum SearchOrder: String, Sendable, CaseIterable, Identifiable {
             return "最多弹幕"
         case .stow:
             return "最多收藏"
+        case .scores:
+            return "最多评论"
         }
     }
 }

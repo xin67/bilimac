@@ -157,30 +157,30 @@ struct PartitionsScreen: View {
     var isActiveTab: Bool = true
 
     var body: some View {
-        HStack(spacing: 0) {
-            partitionListSidebar
-                .frame(width: 152)
-
-            Divider().opacity(0.5)
-
-            partitionContentArea
-        }
-        .biliToastHost(center: viewModel.toastCenter)
-        .toolbar {
-            if isActiveTab {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        Task { await viewModel.refresh() }
-                    } label: {
-                        Label("刷新分区", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(viewModel.isLoading)
+        partitionContentArea
+            .overlay(alignment: .leading) {
+                HStack(spacing: 0) {
+                    partitionListSidebar
+                        .frame(width: 152)
+                    Divider().opacity(0.5)
                 }
             }
-        }
-        .task {
-            await viewModel.loadIfNeeded()
-        }
+            .biliToastHost(center: viewModel.toastCenter)
+            .toolbar {
+                if isActiveTab {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            Task { await viewModel.refresh() }
+                        } label: {
+                            Label("刷新分区", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(viewModel.isLoading)
+                    }
+                }
+            }
+            .task {
+                await viewModel.loadIfNeeded()
+            }
     }
 
     private var partitionListSidebar: some View {
@@ -224,6 +224,7 @@ struct PartitionsScreen: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 12)
         }
+        .biliScrollEdgeEffect(.soft, for: .top)
         .background(Color.primary.opacity(0.02))
     }
 
@@ -236,6 +237,7 @@ struct PartitionsScreen: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            .padding(.leading, 152)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = viewModel.errorMessage, viewModel.items.isEmpty {
             VStack(spacing: BiliSpacing.md) {
@@ -252,6 +254,7 @@ struct PartitionsScreen: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
+            .padding(.leading, 152)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
@@ -264,6 +267,7 @@ struct PartitionsScreen: View {
                         }
                     )
                 )
+                .padding(.leading, 152)
             }
             .biliScrollEdgeEffect(.soft, for: .top)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

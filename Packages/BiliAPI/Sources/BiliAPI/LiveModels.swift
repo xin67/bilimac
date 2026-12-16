@@ -45,6 +45,8 @@ public struct LiveRoomDetail: Sendable, Equatable {
     public let parentAreaName: String
     public let online: Int64
     public let liveStatus: Int
+    public let liveTime: Int64
+    public let watchedText: String
     public let cover: String
     public let uname: String
     public let face: String
@@ -60,6 +62,8 @@ public struct LiveRoomDetail: Sendable, Equatable {
         parentAreaName: String = "",
         online: Int64 = 0,
         liveStatus: Int = 0,
+        liveTime: Int64 = 0,
+        watchedText: String = "",
         cover: String = "",
         uname: String = "",
         face: String = ""
@@ -72,6 +76,8 @@ public struct LiveRoomDetail: Sendable, Equatable {
         self.parentAreaName = parentAreaName
         self.online = online
         self.liveStatus = liveStatus
+        self.liveTime = liveTime
+        self.watchedText = watchedText
         self.cover = BiliURLNormalizer.normalizeImageURL(cover)
         self.uname = uname
         self.face = BiliURLNormalizer.normalizeImageURL(face)
@@ -89,12 +95,49 @@ public struct LiveQualityOption: Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
+public struct LiveStreamRoute: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let protocolName: String
+    public let formatName: String
+    public let codecName: String
+    public let hostLabel: String
+    public let url: URL
+
+    public var isAVPlayerCompatible: Bool {
+        protocolName == "http_hls"
+    }
+
+    public var displayName: String {
+        let proto = protocolName == "http_hls" ? "HLS" : (protocolName == "http_flv" ? "FLV" : protocolName.uppercased())
+        let fmt = formatName.uppercased()
+        let codec = codecName.uppercased()
+        return "\(hostLabel) · \(proto)/\(fmt) · \(codec)"
+    }
+
+    public init(
+        id: String,
+        protocolName: String,
+        formatName: String,
+        codecName: String,
+        hostLabel: String,
+        url: URL
+    ) {
+        self.id = id
+        self.protocolName = protocolName
+        self.formatName = formatName
+        self.codecName = codecName
+        self.hostLabel = hostLabel
+        self.url = url
+    }
+}
+
 public struct LiveStreamInfo: Sendable, Equatable {
     public let roomId: Int64
     public let liveStatus: Int
     public let currentQn: Int
     public let qualityOptions: [LiveQualityOption]
     public let streamURLs: [URL]
+    public let routes: [LiveStreamRoute]
 
     public var isLive: Bool { liveStatus == 1 }
 
@@ -103,13 +146,15 @@ public struct LiveStreamInfo: Sendable, Equatable {
         liveStatus: Int,
         currentQn: Int,
         qualityOptions: [LiveQualityOption],
-        streamURLs: [URL]
+        streamURLs: [URL],
+        routes: [LiveStreamRoute] = []
     ) {
         self.roomId = roomId
         self.liveStatus = liveStatus
         self.currentQn = currentQn
         self.qualityOptions = qualityOptions
         self.streamURLs = streamURLs
+        self.routes = routes
     }
 }
 
@@ -117,11 +162,15 @@ public struct LiveAreaItem: Identifiable, Hashable, Sendable {
     public let id: Int
     public let parentId: Int
     public let name: String
+    public let pic: String
+    public let parentName: String
 
-    public init(id: Int, parentId: Int, name: String) {
+    public init(id: Int, parentId: Int, name: String, pic: String = "", parentName: String = "") {
         self.id = id
         self.parentId = parentId
         self.name = name
+        self.pic = BiliURLNormalizer.normalizeImageURL(pic)
+        self.parentName = parentName
     }
 }
 
@@ -134,6 +183,27 @@ public struct LiveAreaGroup: Identifiable, Hashable, Sendable {
         self.id = id
         self.name = name
         self.areas = areas
+    }
+}
+
+public struct LiveSortTag: Identifiable, Hashable, Sendable {
+    public var id: String { "\(name)_\(sortType)" }
+    public let name: String
+    public let sortType: String
+
+    public init(name: String, sortType: String) {
+        self.name = name
+        self.sortType = sortType
+    }
+}
+
+public struct LiveAreaRoomsPage: Sendable, Equatable {
+    public let rooms: [LiveRoomCard]
+    public let sortTags: [LiveSortTag]
+
+    public init(rooms: [LiveRoomCard], sortTags: [LiveSortTag] = []) {
+        self.rooms = rooms
+        self.sortTags = sortTags
     }
 }
 
@@ -163,6 +233,14 @@ public struct LiveDanmakuChatMessage: Identifiable, Equatable, Sendable {
     public let uname: String
     public let text: String
     public let colorRGB: UInt32
+    public let fontSize: Int
+    public let mode: Int
+    public let medalName: String
+    public let medalLevel: Int
+    public let medalColorRGB: UInt32
+    public let isAdmin: Bool
+    public let replyName: String
+    public let emoteURL: String
     public let timestamp: Date
 
     public init(
@@ -171,6 +249,14 @@ public struct LiveDanmakuChatMessage: Identifiable, Equatable, Sendable {
         uname: String,
         text: String,
         colorRGB: UInt32 = 0xFFFFFF,
+        fontSize: Int = 25,
+        mode: Int = 1,
+        medalName: String = "",
+        medalLevel: Int = 0,
+        medalColorRGB: UInt32 = 0xFB7299,
+        isAdmin: Bool = false,
+        replyName: String = "",
+        emoteURL: String = "",
         timestamp: Date = Date()
     ) {
         self.id = id
@@ -178,6 +264,14 @@ public struct LiveDanmakuChatMessage: Identifiable, Equatable, Sendable {
         self.uname = uname
         self.text = text
         self.colorRGB = colorRGB & 0x00FF_FFFF
+        self.fontSize = fontSize
+        self.mode = mode
+        self.medalName = medalName
+        self.medalLevel = medalLevel
+        self.medalColorRGB = medalColorRGB & 0x00FF_FFFF
+        self.isAdmin = isAdmin
+        self.replyName = replyName
+        self.emoteURL = BiliURLNormalizer.normalizeImageURL(emoteURL)
         self.timestamp = timestamp
     }
 }
@@ -210,6 +304,8 @@ public struct LiveSuperChatItem: Identifiable, Equatable, Sendable {
 public enum LiveRealtimeEvent: Equatable, Sendable {
     case connected
     case popularity(Int)
+    case watchedCount(Int64, String)
+    case liveStatusChanged(Int)
     case danmaku(LiveDanmakuChatMessage)
     case superChat(LiveSuperChatItem)
     case disconnected(String?)

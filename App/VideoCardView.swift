@@ -41,6 +41,7 @@ struct VideoCardActionHandlers {
 }
 
 struct VideoCardView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var isShowingBlockConfirm = false
 
@@ -49,6 +50,7 @@ struct VideoCardView: View {
     var rankNumber: Int? = nil
     var extraContextAction: VideoCardContextAction? = nil
     var actionHandlers: VideoCardActionHandlers? = nil
+    var coverAnchorBox: CoverFrameAnchorBox? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -89,6 +91,21 @@ struct VideoCardView: View {
                 BiliCachedImage(urlString: item.pic, contentMode: .fill) {
                     coverPlaceholder(symbol: "play.rectangle")
                 }
+                .scaleEffect(isHovered && !reduceMotion ? 1.035 : 1.0)
+                .animation(.easeOut(duration: 0.22), value: isHovered)
+            }
+            .overlay {
+                // 鼠标悬停时的柔和液态玻璃高光扫过层
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isHovered ? 0.20 : 0.0),
+                        Color.white.opacity(isHovered ? 0.06 : 0.0),
+                        Color.clear,
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .allowsHitTesting(false)
             }
             .overlay(alignment: .topLeading) {
                 if let rank = rankNumber, rank > 0 {
@@ -109,6 +126,25 @@ struct VideoCardView: View {
                     style: .continuous
                 )
             )
+            .overlay {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: BiliRadius.card,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: BiliRadius.card,
+                    style: .continuous
+                )
+                .strokeBorder(
+                    Color.white.opacity(isHovered ? 0.24 : 0.0),
+                    lineWidth: 0.8
+                )
+                .allowsHitTesting(false)
+            }
+            .background {
+                if let coverAnchorBox {
+                    HeroCoverFrameAnchorView(box: coverAnchorBox)
+                }
+            }
     }
 
     private func rankBadge(_ rank: Int) -> some View {
@@ -298,13 +334,203 @@ struct VideoCardView: View {
     }
 
     private func coverPlaceholder(symbol: String) -> some View {
-        ZStack {
-            Rectangle()
-                .fill(Color.secondary.opacity(0.14))
-            Image(systemName: symbol)
-                .font(.title2)
-                .foregroundStyle(.secondary)
+        BiliCoverPlaceholderView(systemImage: symbol)
+    }
+}
+
+struct VideoCardSkeletonView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var placeholderColor: Color {
+        (colorScheme == .dark ? Color.white : Color.black).opacity(colorScheme == .dark ? 0.075 : 0.065)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    BiliCoverPlaceholderView(systemImage: "tv", showShimmer: false)
+                }
+                .clipShape(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: BiliRadius.card,
+                        bottomLeadingRadius: 0,
+                        bottomTrailingRadius: 0,
+                        topTrailingRadius: BiliRadius.card,
+                        style: .continuous
+                    )
+                )
+
+            VStack(alignment: .leading, spacing: 7) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(placeholderColor)
+                    .frame(height: 13)
+                    .frame(maxWidth: .infinity)
+
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(placeholderColor)
+                    .frame(width: 148, height: 13)
+
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(placeholderColor)
+                        .frame(width: 22, height: 11)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(placeholderColor)
+                        .frame(width: 84, height: 11)
+                    Spacer(minLength: 4)
+                }
+                .padding(.top, 2)
+
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(placeholderColor)
+                        .frame(width: 48, height: 10)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(placeholderColor)
+                        .frame(width: 42, height: 10)
+                    Spacer(minLength: 4)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 9)
+            .padding(.bottom, 10)
         }
+        .biliCardSurface(cornerRadius: BiliRadius.card)
+        .biliShimmer()
+        .clipShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+struct PgcCardSkeletonView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var placeholderColor: Color {
+        (colorScheme == .dark ? Color.white : Color.black).opacity(colorScheme == .dark ? 0.075 : 0.065)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Color.clear
+                .aspectRatio(3 / 4, contentMode: .fit)
+                .overlay {
+                    BiliCoverPlaceholderView(systemImage: "film.stack", showShimmer: false)
+                }
+                .biliConcentricClip(fallbackRadius: BiliRadius.cardInner)
+
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(placeholderColor)
+                .frame(height: 13)
+                .frame(maxWidth: .infinity)
+
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(placeholderColor)
+                .frame(width: 86, height: 11)
+        }
+        .padding(6)
+        .biliCardSurface(cornerRadius: BiliRadius.card)
+        .biliShimmer()
+        .clipShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+struct LiveRoomCardSkeletonView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var placeholderColor: Color {
+        (colorScheme == .dark ? Color.white : Color.black).opacity(colorScheme == .dark ? 0.075 : 0.065)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+            Color.clear
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    BiliCoverPlaceholderView(systemImage: "dot.radiowaves.left.and.right", showShimmer: false)
+                }
+                .biliConcentricClip(fallbackRadius: BiliRadius.thumb)
+
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(placeholderColor)
+                .frame(height: 13)
+                .frame(maxWidth: .infinity)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(placeholderColor)
+                    .frame(width: 18, height: 18)
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(placeholderColor)
+                    .frame(width: 92, height: 11)
+            }
+        }
+        .padding(6)
+        .biliCardSurface(cornerRadius: BiliRadius.card)
+        .biliShimmer()
+        .clipShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+struct DynamicCardSkeletonView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var placeholderColor: Color {
+        (colorScheme == .dark ? Color.white : Color.black).opacity(colorScheme == .dark ? 0.075 : 0.065)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+            HStack(spacing: BiliSpacing.sm) {
+                Circle()
+                    .fill(placeholderColor)
+                    .frame(width: 32, height: 32)
+                VStack(alignment: .leading, spacing: 5) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(placeholderColor)
+                        .frame(width: 96, height: 12)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(placeholderColor)
+                        .frame(width: 130, height: 10)
+                }
+                Spacer()
+            }
+
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(placeholderColor)
+                .frame(height: 12)
+                .frame(maxWidth: .infinity)
+
+            Color.clear
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    BiliCoverPlaceholderView(systemImage: "tv", showShimmer: false)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous))
+
+            HStack {
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(placeholderColor)
+                    .frame(width: 44, height: 10)
+                Spacer()
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(placeholderColor)
+                    .frame(width: 44, height: 10)
+                Spacer()
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(placeholderColor)
+                    .frame(width: 44, height: 10)
+            }
+            .padding(.top, 4)
+        }
+        .padding(BiliSpacing.md)
+        .biliCardSurface(cornerRadius: BiliRadius.card)
+        .biliShimmer()
+        .clipShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+        .accessibilityHidden(true)
     }
 }
 

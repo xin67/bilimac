@@ -4,17 +4,87 @@ import Foundation
 public struct MPVEventHeader: Sendable, Equatable {
     public let eventID: Int32
     public let error: Int32
+    public let endFileReason: Int32?
+    public let endFileError: Int32?
+
+    public init(
+        eventID: Int32,
+        error: Int32,
+        endFileReason: Int32? = nil,
+        endFileError: Int32? = nil
+    ) {
+        self.eventID = eventID
+        self.error = error
+        self.endFileReason = endFileReason
+        self.endFileError = endFileError
+    }
 
     public static let none: Int32 = 0
     public static let shutdown: Int32 = 1
     public static let endFile: Int32 = 7
     public static let fileLoaded: Int32 = 8
+
+    public static let endFileReasonEOF: Int32 = 0
+    public static let endFileReasonStop: Int32 = 2
+    public static let endFileReasonQuit: Int32 = 3
+    public static let endFileReasonError: Int32 = 4
 }
 
 public enum MPVFormat {
     public static let flag: Int32 = 3
     public static let int64: Int32 = 4
     public static let double: Int32 = 5
+}
+
+public enum MPVRenderParamType {
+    public static let invalid: Int32 = 0
+    public static let apiType: Int32 = 1
+    public static let openglInitParams: Int32 = 2
+    public static let openglFBO: Int32 = 3
+    public static let flipY: Int32 = 4
+    public static let blockForTargetTime: Int32 = 12
+}
+
+public struct MPVRenderParam {
+    public var type: Int32
+    public var data: UnsafeMutableRawPointer?
+
+    public init(type: Int32, data: UnsafeMutableRawPointer?) {
+        self.type = type
+        self.data = data
+    }
+}
+
+public struct MPVOpenGLInitParams {
+    public typealias GetProcAddressFn = @convention(c) (
+        UnsafeMutableRawPointer?,
+        UnsafePointer<CChar>?
+    ) -> UnsafeMutableRawPointer?
+
+    public var getProcAddress: GetProcAddressFn?
+    public var getProcAddressCtx: UnsafeMutableRawPointer?
+
+    public init(
+        getProcAddress: GetProcAddressFn?,
+        getProcAddressCtx: UnsafeMutableRawPointer? = nil
+    ) {
+        self.getProcAddress = getProcAddress
+        self.getProcAddressCtx = getProcAddressCtx
+    }
+}
+
+public struct MPVOpenGLFBO {
+    public var fbo: Int32
+    public var w: Int32
+    public var h: Int32
+    public var internalFormat: Int32
+
+    public init(fbo: Int32, w: Int32, h: Int32, internalFormat: Int32 = 0) {
+        self.fbo = fbo
+        self.w = w
+        self.h = h
+        self.internalFormat = internalFormat
+    }
 }
 
 public final class MPVLoadedLibrary: @unchecked Sendable {
@@ -29,6 +99,24 @@ public final class MPVLoadedLibrary: @unchecked Sendable {
     public typealias TerminateDestroyFn = @convention(c) (OpaquePointer?) -> Void
     public typealias ErrorStringFn = @convention(c) (Int32) -> UnsafePointer<CChar>?
 
+    public typealias RenderUpdateCallbackFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+    public typealias RenderContextCreateFn = @convention(c) (
+        UnsafeMutablePointer<OpaquePointer?>?,
+        OpaquePointer?,
+        UnsafeMutableRawPointer?
+    ) -> Int32
+    public typealias RenderContextSetUpdateCallbackFn = @convention(c) (
+        OpaquePointer?,
+        RenderUpdateCallbackFn?,
+        UnsafeMutableRawPointer?
+    ) -> Void
+    public typealias RenderContextUpdateFn = @convention(c) (OpaquePointer?) -> UInt64
+    public typealias RenderContextRenderFn = @convention(c) (
+        OpaquePointer?,
+        UnsafeMutableRawPointer?
+    ) -> Int32
+    public typealias RenderContextFreeFn = @convention(c) (OpaquePointer?) -> Void
+
     public let path: String
     private let dlHandle: UnsafeMutableRawPointer
 
@@ -42,6 +130,12 @@ public final class MPVLoadedLibrary: @unchecked Sendable {
     public let mpvWaitEvent: WaitEventFn
     public let mpvTerminateDestroy: TerminateDestroyFn
     public let mpvErrorString: ErrorStringFn
+
+    public let mpvRenderContextCreate: RenderContextCreateFn?
+    public let mpvRenderContextSetUpdateCallback: RenderContextSetUpdateCallbackFn?
+    public let mpvRenderContextUpdate: RenderContextUpdateFn?
+    public let mpvRenderContextRender: RenderContextRenderFn?
+    public let mpvRenderContextFree: RenderContextFreeFn?
 
     fileprivate init?(path: String, dlHandle: UnsafeMutableRawPointer) {
         func resolve<T>(_ name: String, as type: T.Type) -> T? {
@@ -73,6 +167,12 @@ public final class MPVLoadedLibrary: @unchecked Sendable {
         self.mpvWaitEvent = waitEvent
         self.mpvTerminateDestroy = terminate
         self.mpvErrorString = errorString
+
+        self.mpvRenderContextCreate = resolve("mpv_render_context_create", as: RenderContextCreateFn.self)
+        self.mpvRenderContextSetUpdateCallback = resolve("mpv_render_context_set_update_callback", as: RenderContextSetUpdateCallbackFn.self)
+        self.mpvRenderContextUpdate = resolve("mpv_render_context_update", as: RenderContextUpdateFn.self)
+        self.mpvRenderContextRender = resolve("mpv_render_context_render", as: RenderContextRenderFn.self)
+        self.mpvRenderContextFree = resolve("mpv_render_context_free", as: RenderContextFreeFn.self)
     }
 
     deinit {
@@ -128,6 +228,17 @@ public final class MPVLoadedLibrary: @unchecked Sendable {
         guard let raw = mpvWaitEvent(handle, timeout) else { return nil }
         let eventID = raw.load(fromByteOffset: 0, as: Int32.self)
         let error = raw.load(fromByteOffset: 4, as: Int32.self)
+        if eventID == MPVEventHeader.endFile,
+           let dataPtr = raw.load(fromByteOffset: 16, as: UnsafeRawPointer?.self) {
+            let reason = dataPtr.load(fromByteOffset: 0, as: Int32.self)
+            let endError = dataPtr.load(fromByteOffset: 4, as: Int32.self)
+            return MPVEventHeader(
+                eventID: eventID,
+                error: error,
+                endFileReason: reason,
+                endFileError: endError
+            )
+        }
         return MPVEventHeader(eventID: eventID, error: error)
     }
 }

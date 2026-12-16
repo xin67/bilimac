@@ -32,6 +32,9 @@ final class AuthSessionViewModel {
 
     var currentUser: NavUserInfo?
     var isPresentingLoginSheet = false
+    /// 本次登录弹窗绑定的目标角色；`nil` 表示仅添加到多账号池而不覆盖任何已有角色绑定。
+    var loginTargetRole: AccountRole? = .main
+    private var onLoginSuccess: ((AccountRole?, NavUserInfo) -> Void)?
     var qrAuthCode: QRAuthCode?
     var qrStatusText = "正在获取登录二维码…"
     var qrRemainingSeconds = 180
@@ -63,7 +66,12 @@ final class AuthSessionViewModel {
         }
     }
 
-    func openLoginSheet() {
+    func openLoginSheet(
+        for targetRole: AccountRole? = .main,
+        onSuccess: ((AccountRole?, NavUserInfo) -> Void)? = nil
+    ) {
+        loginTargetRole = targetRole
+        onLoginSuccess = onSuccess
         loginErrorMessage = nil
         isPresentingLoginSheet = true
     }
@@ -116,10 +124,16 @@ final class AuthSessionViewModel {
         defer { isSubmittingLogin = false }
 
         do {
-            let navInfo = try await authService.loginWithCookies(cookies, role: .main)
+            let targetRole = loginTargetRole
+            let navInfo = try await authService.loginWithCookiesToPool(cookies, targetRole: targetRole)
             stopQRPolling()
-            currentUser = navInfo
+            if targetRole == .main {
+                currentUser = navInfo
+            }
+            let callback = onLoginSuccess
+            onLoginSuccess = nil
             isPresentingLoginSheet = false
+            callback?(targetRole, navInfo)
             return true
         } catch {
             loginErrorMessage = error.localizedDescription
@@ -143,6 +157,7 @@ final class AuthSessionViewModel {
     }
 
     private func pollLoop(authCode: String) async {
+        let targetRole = loginTargetRole
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
@@ -153,7 +168,7 @@ final class AuthSessionViewModel {
             }
 
             do {
-                let status = try await authService.pollQRCode(authCode: authCode, role: .main)
+                let status = try await authService.pollQRCode(authCode: authCode, targetRole: targetRole)
                 guard !Task.isCancelled else { return }
 
                 switch status {
@@ -166,12 +181,15 @@ final class AuthSessionViewModel {
                     return
                 case let .confirmed(creds):
                     qrStatusText = "登录成功，正在同步账号信息…"
-                    _ = try? await client.router.activateBuvidIfNeeded(for: .main, using: client)
-                    let navInfo = try await authService.fetchNavUserInfo(role: .main)
-                    if navInfo.isLogin {
-                        currentUser = navInfo
+                    if let targetRole {
+                        _ = try? await client.router.activateBuvidIfNeeded(for: targetRole, using: client)
+                    }
+                    let navInfo = (try? await authService.fetchNavUserInfo(using: creds))
+                    let resolvedUser: NavUserInfo
+                    if let navInfo, navInfo.isLogin {
+                        resolvedUser = navInfo
                     } else {
-                        currentUser = NavUserInfo(
+                        resolvedUser = NavUserInfo(
                             isLogin: true,
                             mid: creds.mid,
                             uname: "UID \(creds.mid)",
@@ -180,7 +198,13 @@ final class AuthSessionViewModel {
                             wbiImg: nil
                         )
                     }
+                    if targetRole == .main {
+                        currentUser = resolvedUser
+                    }
+                    let callback = onLoginSuccess
+                    onLoginSuccess = nil
                     isPresentingLoginSheet = false
+                    callback?(targetRole, resolvedUser)
                     return
                 }
             } catch is CancellationError {
@@ -203,11 +227,33 @@ struct LoginSheetView: View {
     @State private var webReloadToken = UUID()
     @State private var copiedQRFeedback = false
 
+    private var sheetTitle: String {
+        switch viewModel.loginTargetRole {
+        case .main:
+            return "登录哔哩哔哩"
+        case let .some(role):
+            return "为「\(role.displayTitle)」登录账号"
+        case .none:
+            return "添加账号到账号池"
+        }
+    }
+
+    private var sheetSubtitle: String {
+        switch viewModel.loginTargetRole {
+        case .main:
+            return "支持扫码、账号密码、短信验证码与 Cookie 导入"
+        case let .some(role):
+            return "登录并独立绑定至「\(role.displayTitle)」，不会覆盖当前主账号"
+        case .none:
+            return "登录成功后将保存至本地加密账号池，可在各模块自由切换绑定"
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             BiliSheetHeader(
-                title: "登录哔哩哔哩",
-                subtitle: "支持扫码、账号密码、短信验证码与 Cookie 导入"
+                title: sheetTitle,
+                subtitle: sheetSubtitle
             ) {
                 viewModel.stopQRPolling()
                 dismiss()

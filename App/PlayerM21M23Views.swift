@@ -317,57 +317,108 @@ struct ClickableDanmakuPopoverView: View {
     let client: BiliClient
     let onBlockKeyword: (String) -> Void
     let toastCenter: BiliToastCenter
+    var onDismiss: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var isBusy = false
+    @State private var isLiked = false
+
+    private func closeCard() {
+        if let onDismiss {
+            onDismiss()
+        } else {
+            dismiss()
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(text)
-                .biliFont(.rowTitle)
-                .lineLimit(3)
-                .textSelection(.enabled)
+            HStack(alignment: .top, spacing: 8) {
+                Text(text)
+                    .biliFont(.rowTitle)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-            ControlGroup {
-                Button {
-                    Task { await likeDanmaku() }
-                } label: {
-                    Label("点赞", systemImage: "hand.thumbsup")
+                if onDismiss != nil {
+                    Button {
+                        closeCard()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("关闭")
                 }
-                Button {
+            }
+
+            HStack(spacing: 6) {
+                danmakuActionButton(
+                    title: isLiked ? "已赞" : "点赞",
+                    icon: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                    tint: isLiked ? Color.accentColor : .primary
+                ) {
+                    Task { await likeDanmaku() }
+                }
+
+                danmakuActionButton(title: "复制", icon: "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                     toastCenter.show("已复制弹幕内容", systemImage: "doc.on.doc")
-                    dismiss()
-                } label: {
-                    Label("复制", systemImage: "doc.on.doc")
+                    closeCard()
                 }
-                Button {
+
+                danmakuActionButton(title: "屏蔽", icon: "nosign") {
                     onBlockKeyword(text)
                     toastCenter.show("已加入弹幕屏蔽词", systemImage: "hand.raised")
-                    dismiss()
-                } label: {
-                    Label("屏蔽", systemImage: "nosign")
+                    closeCard()
                 }
-                Button(role: .destructive) {
+
+                danmakuActionButton(title: "举报", icon: "flag", tint: .red) {
                     Task { await reportDanmaku() }
-                } label: {
-                    Label("举报", systemImage: "flag")
                 }
             }
             .disabled(isBusy)
         }
         .padding(12)
-        .frame(width: 280)
+        .frame(width: 300)
+    }
+
+    private func danmakuActionButton(
+        title: String,
+        icon: String,
+        tint: Color = .primary,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .biliFont(.controlLabel)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(tint)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func likeDanmaku() async {
         isBusy = true
         defer { isBusy = false }
+        let targetLike = !isLiked
         do {
-            try await DanmakuCloudService(client: client).likeDanmaku(cid: cid, dmid: dmid, isLike: true)
-            toastCenter.show("已点赞该弹幕", systemImage: "hand.thumbsup.fill")
-            dismiss()
+            try await DanmakuCloudService(client: client).likeDanmaku(cid: cid, dmid: dmid, isLike: targetLike)
+            isLiked = targetLike
+            toastCenter.show(targetLike ? "已点赞该弹幕" : "已取消弹幕点赞", systemImage: targetLike ? "hand.thumbsup.fill" : "hand.thumbsup")
+            closeCard()
+        } catch BiliAPIError.unauthenticated {
+            toastCenter.show("请先扫码登录账号后再点赞弹幕", systemImage: "person.crop.circle.badge.exclamationmark")
         } catch {
             toastCenter.show("弹幕点赞失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle")
         }
@@ -379,7 +430,9 @@ struct ClickableDanmakuPopoverView: View {
         do {
             try await DanmakuCloudService(client: client).reportDanmaku(cid: cid, dmid: dmid)
             toastCenter.show("已提交弹幕举报", systemImage: "flag.fill")
-            dismiss()
+            closeCard()
+        } catch BiliAPIError.unauthenticated {
+            toastCenter.show("请先扫码登录账号后再举报弹幕", systemImage: "person.crop.circle.badge.exclamationmark")
         } catch {
             toastCenter.show("弹幕举报失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle")
         }

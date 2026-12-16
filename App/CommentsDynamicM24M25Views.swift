@@ -219,68 +219,6 @@ struct MyRepliesSheetView: View {
     }
 }
 
-// MARK: - M25 动态页顶部「正在直播的关注 UP 主」可折叠横条
-
-struct DynamicLiveUpsStripView: View {
-    let liveUps: [LiveFollowedUpItem]
-    let onOpenRoom: (LiveFollowedUpItem) -> Void
-
-    @State private var isExpanded = true
-
-    var body: some View {
-        if !liveUps.isEmpty {
-            DisclosureGroup(isExpanded: $isExpanded) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(liveUps) { up in
-                            Button {
-                                onOpenRoom(up)
-                            } label: {
-                                VStack(spacing: 5) {
-                                    ZStack(alignment: .bottomTrailing) {
-                                        BiliAvatarView(urlString: up.face, size: 42)
-                                            .overlay {
-                                                Circle()
-                                                    .strokeBorder(BiliPalette.biliPink, lineWidth: 1.8)
-                                            }
-                                        Text("LIVE")
-                                            .font(.system(size: 8, weight: .bold, design: .rounded))
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 4)
-                                            .padding(.vertical, 1)
-                                            .background(BiliPalette.biliPink, in: Capsule())
-                                            .offset(x: 4, y: 2)
-                                    }
-                                    Text(up.name)
-                                        .biliFont(.meta)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                        .frame(width: 64)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .help("\(up.name)：\(up.title)")
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(BiliPalette.biliPink)
-                        .frame(width: 7, height: 7)
-                    Text("正在直播的关注 UP 主（\(liveUps.count)）")
-                        .biliFont(.controlLabel)
-                        .fontWeight(.semibold)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .biliCardSurface(cornerRadius: BiliRadius.card)
-        }
-    }
-}
-
 // MARK: - M25 动态详情底部悬浮液态玻璃操作栏
 
 struct DynamicDetailBottomBar: View {

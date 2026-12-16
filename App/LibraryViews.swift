@@ -185,54 +185,47 @@ struct HistoryScreen: View {
                     onLogin: onRequestLogin
                 )
             } else {
-                VStack(spacing: 0) {
-                    HStack(spacing: BiliSpacing.sm) {
-                        BiliCapsuleSearchField(
-                            "搜索观看历史（标题 / UP 主 / BV 号）…",
-                            text: $viewModel.searchKeyword
-                        )
-                        .frame(maxWidth: 320)
-
-                        if viewModel.isHistoryPaused {
-                            Label("历史记录已暂停", systemImage: "pause.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                        }
-
-                        Spacer()
-                    }
-                    .padding(.horizontal, BiliSpacing.md)
-                    .padding(.vertical, BiliSpacing.sm)
-
-                    Divider()
-
+                Group {
                     if viewModel.isLoading && viewModel.items.isEmpty {
-                        VStack(spacing: BiliSpacing.sm) {
-                            ProgressView()
-                            Text("正在加载观看历史…")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
+                        VStack(spacing: 0) {
+                            historyHeaderBar
+                            VStack(spacing: BiliSpacing.sm) {
+                                ProgressView()
+                                Text("正在加载观看历史…")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let error = viewModel.errorMessage, viewModel.items.isEmpty {
-                        VStack(spacing: BiliSpacing.md) {
-                            Text(error)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Button("重试") {
-                                Task { await viewModel.refresh() }
+                        VStack(spacing: 0) {
+                            historyHeaderBar
+                            VStack(spacing: BiliSpacing.md) {
+                                Text(error)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                Button("重试") {
+                                    Task { await viewModel.refresh() }
+                                }
+                                .buttonStyle(.borderedProminent)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if viewModel.filteredItems.isEmpty {
-                        ContentUnavailableView(
-                            viewModel.searchKeyword.isEmpty ? "暂无观看历史" : "未找到匹配的历史记录",
-                            systemImage: "clock.arrow.circlepath"
-                        )
+                        VStack(spacing: 0) {
+                            historyHeaderBar
+                            ContentUnavailableView(
+                                viewModel.searchKeyword.isEmpty ? "暂无观看历史" : "未找到匹配的历史记录",
+                                systemImage: "clock.arrow.circlepath"
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ScrollView {
+                            historyHeaderBar
                             LazyVGrid(columns: columns, spacing: BiliSpacing.md) {
                                 ForEach(viewModel.filteredItems) { entry in
                                     let card = entry.toVideoCardItem()
@@ -317,6 +310,27 @@ struct HistoryScreen: View {
                 await viewModel.loadIfNeeded()
             }
         }
+    }
+
+    private var historyHeaderBar: some View {
+        HStack(spacing: BiliSpacing.sm) {
+            BiliCapsuleSearchField(
+                "搜索观看历史（标题 / UP 主 / BV 号）…",
+                text: $viewModel.searchKeyword
+            )
+            .frame(maxWidth: 320)
+
+            if viewModel.isHistoryPaused {
+                Label("历史记录已暂停", systemImage: "pause.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, BiliSpacing.md)
+        .padding(.top, BiliSpacing.sm)
+        .padding(.bottom, BiliSpacing.xs)
     }
 
     private func progressBadge(for entry: HistoryVideoItem) -> String? {
@@ -423,80 +437,47 @@ struct WatchLaterScreen: View {
                     onLogin: onRequestLogin
                 )
             } else {
-                VStack(spacing: 0) {
-                    HStack(spacing: BiliSpacing.sm) {
-                        BiliCapsuleSearchField(
-                            "搜索稍后再看…",
-                            text: $viewModel.searchKeyword
-                        )
-                        .frame(maxWidth: 280)
-
-                        Spacer()
-
-                        if !viewModel.filteredItems.isEmpty {
-                            Button {
-                                let added = PlaybackQueueManager.shared.appendBatch(
-                                    viewModel.filteredItems,
-                                    title: "稍后再看"
-                                )
-                                if added > 0 {
-                                    viewModel.toastCenter.show("已将 \(added) 个视频加入播放队列", systemImage: "list.bullet.rectangle")
-                                } else {
-                                    viewModel.toastCenter.show("当前列表视频均已在播放队列中", systemImage: "checkmark.circle")
-                                }
-                            } label: {
-                                Label("全部加入队列", systemImage: "text.badge.plus")
-                            }
-                            .biliGlassButton()
-                            .buttonBorderShape(.capsule)
-                            .controlSize(.small)
-
-                            NavigationLink(
-                                value: PlaylistQueueRoute(
-                                    title: "稍后再看",
-                                    items: viewModel.filteredItems,
-                                    startIndex: 0
-                                )
-                            ) {
-                                Label("全部播放（\(viewModel.filteredItems.count)）", systemImage: "play.fill")
-                            }
-                            .biliGlassButton(prominent: true)
-                            .buttonBorderShape(.capsule)
-                            .controlSize(.small)
-                        }
-                    }
-                    .padding(.horizontal, BiliSpacing.md)
-                    .padding(.vertical, BiliSpacing.sm)
-
-                    Divider()
-
+                Group {
                     if viewModel.isLoading && viewModel.items.isEmpty {
-                        VStack(spacing: BiliSpacing.sm) {
-                            ProgressView()
-                            Text("正在加载稍后再看…")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
+                        VStack(spacing: 0) {
+                            watchLaterHeaderBar
+                            VStack(spacing: BiliSpacing.sm) {
+                                ProgressView()
+                                Text("正在加载稍后再看…")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let error = viewModel.errorMessage, viewModel.items.isEmpty {
-                        VStack(spacing: BiliSpacing.md) {
-                            Text(error)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Button("重试") {
-                                Task { await viewModel.refresh() }
+                        VStack(spacing: 0) {
+                            watchLaterHeaderBar
+                            VStack(spacing: BiliSpacing.md) {
+                                Text(error)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                Button("重试") {
+                                    Task { await viewModel.refresh() }
+                                }
+                                .buttonStyle(.borderedProminent)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if viewModel.filteredItems.isEmpty {
-                        ContentUnavailableView(
-                            viewModel.searchKeyword.isEmpty ? "稍后再看列表为空" : "未找到匹配的视频",
-                            systemImage: "clock"
-                        )
+                        VStack(spacing: 0) {
+                            watchLaterHeaderBar
+                            ContentUnavailableView(
+                                viewModel.searchKeyword.isEmpty ? "稍后再看列表为空" : "未找到匹配的视频",
+                                systemImage: "clock"
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ScrollView {
+                            watchLaterHeaderBar
                             LazyVGrid(
                                 columns: [GridItem(.adaptive(minimum: 240, maximum: 320), spacing: BiliSpacing.md)],
                                 spacing: BiliSpacing.md
@@ -555,6 +536,53 @@ struct WatchLaterScreen: View {
                 await viewModel.loadIfNeeded()
             }
         }
+    }
+
+    private var watchLaterHeaderBar: some View {
+        HStack(spacing: BiliSpacing.sm) {
+            BiliCapsuleSearchField(
+                "搜索稍后再看…",
+                text: $viewModel.searchKeyword
+            )
+            .frame(maxWidth: 280)
+
+            Spacer()
+
+            if !viewModel.filteredItems.isEmpty {
+                Button {
+                    let added = PlaybackQueueManager.shared.appendBatch(
+                        viewModel.filteredItems,
+                        title: "稍后再看"
+                    )
+                    if added > 0 {
+                        viewModel.toastCenter.show("已将 \(added) 个视频加入播放队列", systemImage: "list.bullet.rectangle")
+                    } else {
+                        viewModel.toastCenter.show("当前列表视频均已在播放队列中", systemImage: "checkmark.circle")
+                    }
+                } label: {
+                    Label("全部加入队列", systemImage: "text.badge.plus")
+                }
+                .biliGlassButton()
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+
+                NavigationLink(
+                    value: PlaylistQueueRoute(
+                        title: "稍后再看",
+                        items: viewModel.filteredItems,
+                        startIndex: 0
+                    )
+                ) {
+                    Label("全部播放（\(viewModel.filteredItems.count)）", systemImage: "play.fill")
+                }
+                .biliGlassButton(prominent: true)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, BiliSpacing.md)
+        .padding(.top, BiliSpacing.sm)
+        .padding(.bottom, BiliSpacing.xs)
     }
 }
 
@@ -761,128 +789,47 @@ struct FavoritesScreen: View {
     var body: some View {
         Group {
             if let mid = userMid, mid > 0 {
-                VStack(spacing: 0) {
-                    HStack(spacing: BiliSpacing.sm) {
-                        BiliCapsuleSearchField(
-                            "在当前收藏夹内搜索…",
-                            text: $viewModel.searchKeyword,
-                            onSubmit: {
-                                if let folder = viewModel.selectedFolder {
-                                    Task { await viewModel.loadResources(for: folder) }
-                                }
-                            }
-                        )
-                        .frame(maxWidth: 260)
-
-                        Spacer()
-
-                        if let folder = viewModel.selectedFolder, !viewModel.items.isEmpty {
-                            Button {
-                                let added = PlaybackQueueManager.shared.appendBatch(
-                                    viewModel.items,
-                                    title: folder.title
-                                )
-                                if added > 0 {
-                                    viewModel.toastCenter.show("已将 \(added) 个视频加入播放队列", systemImage: "list.bullet.rectangle")
-                                } else {
-                                    viewModel.toastCenter.show("当前收藏夹视频均已在播放队列中", systemImage: "checkmark.circle")
-                                }
-                            } label: {
-                                Label("全部加入队列", systemImage: "text.badge.plus")
-                            }
-                            .biliGlassButton()
-                            .buttonBorderShape(.capsule)
-                            .controlSize(.small)
-
-                            NavigationLink(
-                                value: PlaylistQueueRoute(
-                                    title: folder.title,
-                                    items: viewModel.items,
-                                    startIndex: 0
-                                )
-                            ) {
-                                Label("全部播放（\(viewModel.items.count)）", systemImage: "play.fill")
-                            }
-                            .biliGlassButton(prominent: true)
-                            .buttonBorderShape(.capsule)
-                            .controlSize(.small)
-                        }
-                    }
-                    .padding(.horizontal, BiliSpacing.md)
-                    .padding(.vertical, BiliSpacing.sm)
-
-                    if !viewModel.activeFolders.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: BiliSpacing.sm) {
-                                ForEach(viewModel.activeFolders) { folder in
-                                    let isSelected = viewModel.selectedFolder?.id == folder.id
-                                    Button {
-                                        Task { await viewModel.selectFolder(folder) }
-                                    } label: {
-                                        Text("\(folder.title)（\(folder.mediaCount)）")
-                                            .font(.callout.weight(isSelected ? .semibold : .regular))
-                                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 6)
-                                            .background(
-                                                isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05),
-                                                in: Capsule()
-                                            )
-                                            .overlay(
-                                                Capsule()
-                                                    .strokeBorder(
-                                                        isSelected ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08),
-                                                        lineWidth: 0.5
-                                                    )
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        if viewModel.scope == .created {
-                                            Button(role: .destructive) {
-                                                Task { await viewModel.deleteFolder(folder) }
-                                            } label: {
-                                                Label("删除收藏夹", systemImage: "trash")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, BiliSpacing.md)
-                            .padding(.bottom, BiliSpacing.sm)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Divider()
-
+                Group {
                     if (viewModel.isLoadingFolders || viewModel.isLoadingItems) && viewModel.items.isEmpty {
-                        VStack(spacing: BiliSpacing.sm) {
-                            ProgressView()
-                            Text("正在加载收藏夹…")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
+                        VStack(spacing: 0) {
+                            favoritesHeaderBar
+                            VStack(spacing: BiliSpacing.sm) {
+                                ProgressView()
+                                Text("正在加载收藏夹…")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let error = viewModel.errorMessage, viewModel.items.isEmpty {
-                        VStack(spacing: BiliSpacing.md) {
-                            Text(error)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Button("重试") {
-                                Task { await viewModel.refreshFolders(mid: mid) }
+                        VStack(spacing: 0) {
+                            favoritesHeaderBar
+                            VStack(spacing: BiliSpacing.md) {
+                                Text(error)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                Button("重试") {
+                                    Task { await viewModel.refreshFolders(mid: mid) }
+                                }
+                                .buttonStyle(.borderedProminent)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if viewModel.items.isEmpty {
-                        ContentUnavailableView(
-                            viewModel.searchKeyword.isEmpty ? "当前收藏夹暂无视频" : "未找到匹配的收藏视频",
-                            systemImage: "star"
-                        )
+                        VStack(spacing: 0) {
+                            favoritesHeaderBar
+                            ContentUnavailableView(
+                                viewModel.searchKeyword.isEmpty ? "当前收藏夹暂无视频" : "未找到匹配的收藏视频",
+                                systemImage: "star"
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ScrollView {
+                            favoritesHeaderBar
                             VideoCardGridView(items: viewModel.items)
 
                             if viewModel.hasMore {
@@ -1023,6 +970,102 @@ struct FavoritesScreen: View {
                     }
                     .disabled(viewModel.isLoadingFolders || viewModel.isLoadingItems)
                 }
+            }
+        }
+    }
+
+    private var favoritesHeaderBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: BiliSpacing.sm) {
+                BiliCapsuleSearchField(
+                    "在当前收藏夹内搜索…",
+                    text: $viewModel.searchKeyword,
+                    onSubmit: {
+                        if let folder = viewModel.selectedFolder {
+                            Task { await viewModel.loadResources(for: folder) }
+                        }
+                    }
+                )
+                .frame(maxWidth: 260)
+
+                Spacer()
+
+                if let folder = viewModel.selectedFolder, !viewModel.items.isEmpty {
+                    Button {
+                        let added = PlaybackQueueManager.shared.appendBatch(
+                            viewModel.items,
+                            title: folder.title
+                        )
+                        if added > 0 {
+                            viewModel.toastCenter.show("已将 \(added) 个视频加入播放队列", systemImage: "list.bullet.rectangle")
+                        } else {
+                            viewModel.toastCenter.show("当前收藏夹视频均已在播放队列中", systemImage: "checkmark.circle")
+                        }
+                    } label: {
+                        Label("全部加入队列", systemImage: "text.badge.plus")
+                    }
+                    .biliGlassButton()
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+
+                    NavigationLink(
+                        value: PlaylistQueueRoute(
+                            title: folder.title,
+                            items: viewModel.items,
+                            startIndex: 0
+                        )
+                    ) {
+                        Label("全部播放（\(viewModel.items.count)）", systemImage: "play.fill")
+                    }
+                    .biliGlassButton(prominent: true)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, BiliSpacing.md)
+            .padding(.vertical, BiliSpacing.sm)
+
+            if !viewModel.activeFolders.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: BiliSpacing.sm) {
+                        ForEach(viewModel.activeFolders) { folder in
+                            let isSelected = viewModel.selectedFolder?.id == folder.id
+                            Button {
+                                Task { await viewModel.selectFolder(folder) }
+                            } label: {
+                                Text("\(folder.title)（\(folder.mediaCount)）")
+                                    .font(.callout.weight(isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05),
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(
+                                                isSelected ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08),
+                                                lineWidth: 0.5
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                if viewModel.scope == .created {
+                                    Button(role: .destructive) {
+                                        Task { await viewModel.deleteFolder(folder) }
+                                    } label: {
+                                        Label("删除收藏夹", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, BiliSpacing.md)
+                    .padding(.bottom, BiliSpacing.xs)
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

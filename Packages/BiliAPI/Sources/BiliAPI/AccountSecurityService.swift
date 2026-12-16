@@ -88,6 +88,52 @@ public enum FollowRelationOrder: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public struct PooledAccountInfo: Identifiable, Hashable, Sendable {
+    public var id: Int64 { mid }
+
+    public let mid: Int64
+    public let uname: String
+    public let face: String
+    public let vipStatus: Int
+    public let level: Int
+    public let assignedRoles: [AccountRole]
+
+    public init(
+        mid: Int64,
+        uname: String,
+        face: String = "",
+        vipStatus: Int = 0,
+        level: Int = 0,
+        assignedRoles: [AccountRole] = []
+    ) {
+        self.mid = mid
+        self.uname = uname
+        self.face = BiliURLNormalizer.normalizeImageURL(face)
+        self.vipStatus = vipStatus
+        self.level = level
+        self.assignedRoles = assignedRoles
+    }
+}
+
+public enum AccountRoleBinding: Hashable, Sendable {
+    case followMain
+    case anonymous
+    case account(mid: Int64, uname: String, face: String, vipStatus: Int)
+}
+
+public struct MultiAccountSnapshot: Sendable {
+    public let pool: [PooledAccountInfo]
+    public let bindings: [AccountRole: AccountRoleBinding]
+
+    public init(
+        pool: [PooledAccountInfo] = [],
+        bindings: [AccountRole: AccountRoleBinding] = [:]
+    ) {
+        self.pool = pool
+        self.bindings = bindings
+    }
+}
+
 public extension AccountRole {
     var displayTitle: String {
         switch self {
@@ -96,6 +142,31 @@ public extension AccountRole {
         case .heartbeat: return "历史与心跳"
         case .video: return "视频播放"
         case .anonymous: return "匿名/无痕"
+        }
+    }
+
+    var roleDescription: String {
+        switch self {
+        case .main:
+            return "个人资料、关注/粉丝、动态、收藏夹、评论、私信与三连交互"
+        case .recommend:
+            return "首页推荐流、热门排行榜、搜索与直播推荐（可独立养号或匿名）"
+        case .video:
+            return "视频/番剧取流与画质权限（可单独绑定大会员账号获取 4K/杜比）"
+        case .heartbeat:
+            return "观看进度与历史记录上报（设为匿名/无痕即可不留播放记录）"
+        case .anonymous:
+            return "仅使用匿名设备指纹，不携带登录凭证"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .main: return "person.crop.circle.fill"
+        case .recommend: return "sparkles"
+        case .video: return "play.tv.fill"
+        case .heartbeat: return "clock.arrow.circlepath"
+        case .anonymous: return "eye.slash"
         }
     }
 }

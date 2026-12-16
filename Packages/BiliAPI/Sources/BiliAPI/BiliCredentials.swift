@@ -34,6 +34,17 @@ public struct BiliCredentials: Sendable, Codable, Equatable, CustomStringConvert
         mid > 0 && !(cookies["SESSDATA"] ?? "").isEmpty
     }
 
+    public var isAnonymousOverride: Bool {
+        mid == 0 && (cookies["SESSDATA"] ?? "").isEmpty
+    }
+
+    public static let anonymousOverride = BiliCredentials(
+        mid: 0,
+        accessKey: nil,
+        refreshToken: nil,
+        cookies: [:]
+    )
+
     public var cookieHeaderValue: String {
         cookies.keys.sorted()
             .compactMap { key -> String? in

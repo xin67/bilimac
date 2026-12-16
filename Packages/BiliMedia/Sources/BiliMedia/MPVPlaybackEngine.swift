@@ -78,22 +78,84 @@ public final class MPVPlaybackEngine: PlaybackEngine {
             .sorted()
     }
 
-    private let customSearchPaths: [String]?
-    private var library: MPVLoadedLibrary?
-    private var mpvHandle: OpaquePointer?
-    private var pollTask: Task<Void, Never>?
-    private var renderHostID: Int64 = 0
+    private struct WeakRenderContainer {
+        weak var view: MPVRenderContainerNSView?
+        let isFullscreen: Bool
+    }
+
+    @ObservationIgnored private let customSearchPaths: [String]?
+    @ObservationIgnored private var library: MPVLoadedLibrary?
+    @ObservationIgnored private var mpvHandle: OpaquePointer?
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private lazy var persistentRenderHostView = MPVMetalHostNSView(frame: .zero)
+    @ObservationIgnored private var registeredContainers: [WeakRenderContainer] = []
+    @ObservationIgnored private weak var renderHostView: MPVMetalHostNSView?
+    @ObservationIgnored private var renderHostID: Int64 = 0
+    @ObservationIgnored private var hasLoadedCurrentFile = false
+    @ObservationIgnored private var desiredPlaying = false
 
     public var isRenderHostAttached: Bool {
         renderHostID != 0
+    }
+
+    public func requestRedraw() {
+        renderHostView?.requestRedraw()
     }
 
     public init(searchPaths: [String]? = nil) {
         self.customSearchPaths = searchPaths
     }
 
+    /// Registers `container` as an active mount target and reparents the single persistent
+    /// `MPVMetalHostNSView` into the highest-priority active container (fullscreen always takes
+    /// precedence over a dying inline container during SwiftUI transition ticks).
+    public func mountRenderHost(into container: MPVRenderContainerNSView, isFullscreen: Bool = false) {
+        registeredContainers.removeAll { $0.view == nil }
+        if let existingIdx = registeredContainers.firstIndex(where: { $0.view === container }) {
+            if registeredContainers[existingIdx].isFullscreen != isFullscreen {
+                registeredContainers[existingIdx] = WeakRenderContainer(view: container, isFullscreen: isFullscreen)
+            }
+        } else {
+            registeredContainers.append(WeakRenderContainer(view: container, isFullscreen: isFullscreen))
+        }
+        syncActiveRenderContainer()
+    }
+
+    /// Unregisters `container` when SwiftUI dismantles it and immediately hands the persistent
+    /// render host to the next highest-priority live container (if any), keeping `mpv_render_context`
+    /// alive across windowed <-> fullscreen transitions with zero black frames.
+    public func unmountRenderHost(from container: MPVRenderContainerNSView) {
+        registeredContainers.removeAll { $0.view == nil || $0.view === container }
+        syncActiveRenderContainer()
+    }
+
+    private func syncActiveRenderContainer() {
+        registeredContainers.removeAll { $0.view == nil }
+        let target = registeredContainers.last(where: { $0.isFullscreen && $0.view != nil })?.view
+            ?? registeredContainers.last(where: { $0.view != nil })?.view
+
+        let host = persistentRenderHostView
+        if let target {
+            target.mount(host)
+            if renderHostView !== host || renderHostID != host.hostViewID {
+                attachRenderHost(host)
+            }
+        } else if host.superview != nil {
+            host.removeFromSuperview()
+        }
+    }
+
     public func attachRenderHost(_ view: MPVMetalHostNSView?) {
-        attachRenderHostID(view?.hostViewID ?? 0)
+        let newID = view?.hostViewID ?? 0
+        guard renderHostID != newID else { return }
+
+        renderHostView?.detachRenderContext()
+        renderHostView = view
+        renderHostID = newID
+
+        if let view, let library, let mpvHandle {
+            view.attach(library: library, handle: mpvHandle)
+        }
     }
 
     public func attachRenderHostID(_ hostID: Int64) {
@@ -101,18 +163,29 @@ public final class MPVPlaybackEngine: PlaybackEngine {
     }
 
     public func detachRenderHost() {
+        renderHostView?.detachRenderContext()
+        renderHostView = nil
         renderHostID = 0
     }
 
     public func detachRenderHost(ifMatching hostID: Int64) {
         if renderHostID == hostID {
-            renderHostID = 0
+            detachRenderHost()
         }
     }
 
     public func load(_ source: MediaPlaybackSource) async throws {
         shutdown()
         state = .loading
+
+        // Always ensure the persistent OpenGL host view is attached before creating mpv_render_context.
+        if renderHostView == nil {
+            attachRenderHost(persistentRenderHostView)
+        }
+        guard !Task.isCancelled else {
+            state = .idle
+            throw CancellationError()
+        }
 
         guard let loadedLibrary = MPVLibraryLoader.load(searchPaths: customSearchPaths) else {
             let message = "未检测到 libmpv 动态库，请运行 `brew install mpv` 安装或切换至 AVPlayer 内核。"
@@ -135,19 +208,25 @@ public final class MPVPlaybackEngine: PlaybackEngine {
         library = loadedLibrary
         mpvHandle = handle
 
-        let headerFields = "Referer: \(source.referer.absoluteString),User-Agent: \(source.userAgent)"
-        let voValue = renderHostID != 0 ? "gpu" : "libmpv"
+        // Strictly use `vo=libmpv` so libmpv renders via mpv_render_context inside MPVVideoPlayerView
+        // and NEVER spawns a separate Cocoa window.
         let options: [(String, String)] = [
-            ("hwdec", enableHardwareDecode ? "videotoolbox" : "no"),
-            ("ao", "audiounit"),
-            ("vo", voValue),
-            ("target-colorspace-hint", "yes"),
+            ("vo", "libmpv"),
+            ("force-window", "no"),
+            ("terminal", "no"),
+            ("osc", "no"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("ao", "coreaudio,avfoundation"),
+            ("hwdec", enableHardwareDecode ? "auto-safe" : "no"),
             ("tone-mapping", "auto"),
+            ("hdr-compute-peak", "auto"),
             ("keep-open", "yes"),
             ("cache", "yes"),
             ("video-sync", "audio"),
             ("sub-auto", "no"),
-            ("http-header-fields", headerFields),
+            ("referrer", source.referer.absoluteString),
+            ("user-agent", source.userAgent),
         ]
 
         for (key, value) in options {
@@ -160,16 +239,8 @@ public final class MPVPlaybackEngine: PlaybackEngine {
             }
         }
 
-        if renderHostID != 0 {
-            _ = setInt64Option("wid", value: renderHostID)
-        }
-
         if source.startTime > 0 {
             _ = setOption("start", value: String(format: "%.3f", source.startTime))
-        }
-
-        if let audioURL = source.audio?.urls.first {
-            _ = setOption("audio-file", value: audioURL.absoluteString)
         }
 
         let initCode = loadedLibrary.mpvInitialize(handle)
@@ -179,6 +250,9 @@ public final class MPVPlaybackEngine: PlaybackEngine {
             state = .failed(message)
             throw BiliMediaError.mpvOperationFailed(message)
         }
+
+        // Attach the OpenGL render context before loading media so the first video frame renders in-place.
+        renderHostView?.attach(library: loadedLibrary, handle: handle)
 
         setProperty("volume", value: String(format: "%.1f", volume * 100.0))
         setProperty("mute", value: isMuted ? "yes" : "no")
@@ -192,7 +266,18 @@ public final class MPVPlaybackEngine: PlaybackEngine {
         }
         applyGLSLShaders()
 
-        let loadCode = loadedLibrary.runCommand(handle, ["loadfile", primaryVideoURL.absoluteString, "replace"])
+        // Match PiliPlus's `edl://` muxing format so separate Bilibili DASH video & audio streams
+        // open atomically with identical HTTP headers and exact A/V seek synchronization.
+        let loadTarget: String
+        if let audioURL = source.audio?.urls.first {
+            let videoStr = primaryVideoURL.absoluteString
+            let audioStr = audioURL.absoluteString
+            loadTarget = "edl://!no_chapters;%\(videoStr.utf8.count)%\(videoStr);!new_stream;!no_chapters;%\(audioStr.utf8.count)%\(audioStr)"
+        } else {
+            loadTarget = primaryVideoURL.absoluteString
+        }
+
+        let loadCode = loadedLibrary.runCommand(handle, ["loadfile", loadTarget, "replace"])
         guard loadCode >= 0 else {
             let message = loadedLibrary.errorDescription(for: loadCode)
             shutdown()
@@ -204,7 +289,9 @@ public final class MPVPlaybackEngine: PlaybackEngine {
             _ = loadedLibrary.runCommand(handle, ["sub-add", subtitleURL.absoluteString, "auto"])
         }
 
-        state = .ready
+        hasLoadedCurrentFile = false
+        desiredPlaying = false
+        state = .loading
         startEventPolling()
     }
 
@@ -217,16 +304,20 @@ public final class MPVPlaybackEngine: PlaybackEngine {
 
     public func play() {
         guard mpvHandle != nil else { return }
+        desiredPlaying = true
         setProperty("pause", value: "no")
-        state = .playing
+        if hasLoadedCurrentFile {
+            state = .playing
+        } else {
+            state = .loading
+        }
     }
 
     public func pause() {
         guard mpvHandle != nil else { return }
+        desiredPlaying = false
         setProperty("pause", value: "yes")
-        if state == .playing || state == .ready {
-            state = .paused
-        }
+        state = .paused
     }
 
     public func seek(to seconds: Double) async -> Bool {
@@ -243,12 +334,25 @@ public final class MPVPlaybackEngine: PlaybackEngine {
     public func shutdown() {
         pollTask?.cancel()
         pollTask = nil
+        hasLoadedCurrentFile = false
+        desiredPlaying = false
 
-        if let library, let handle = mpvHandle {
-            library.mpvTerminateDestroy(handle)
-        }
+        // Always free mpv_render_context BEFORE terminating the mpv core to prevent deadlocks.
+        renderHostView?.detachRenderContext()
+
+        let oldLibrary = library
+        let oldHandle = mpvHandle
         mpvHandle = nil
         library = nil
+
+        if let oldLibrary, let oldHandle {
+            let rawPtr = UInt(bitPattern: oldHandle)
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let ptr = OpaquePointer(bitPattern: rawPtr) {
+                    oldLibrary.mpvTerminateDestroy(ptr)
+                }
+            }
+        }
 
         state = .idle
         currentTime = 0
@@ -305,9 +409,14 @@ public final class MPVPlaybackEngine: PlaybackEngine {
         while let event = library.pollEvent(handle, timeout: 0), event.eventID != MPVEventHeader.none {
             switch event.eventID {
             case MPVEventHeader.fileLoaded:
-                state = .playing
+                hasLoadedCurrentFile = true
             case MPVEventHeader.endFile:
-                state = .ended
+                if event.endFileReason == MPVEventHeader.endFileReasonError {
+                    let errCode = event.endFileError ?? event.error
+                    state = .failed("libmpv 播放失败：\(library.errorDescription(for: errCode))")
+                } else {
+                    state = .ended
+                }
             case MPVEventHeader.shutdown:
                 shutdown()
                 return
@@ -317,7 +426,11 @@ public final class MPVPlaybackEngine: PlaybackEngine {
         }
 
         if let timePos = library.getDoubleProperty(handle, name: "time-pos"), timePos.isFinite {
-            currentTime = max(0, timePos)
+            let clamped = max(0, timePos)
+            currentTime = clamped
+            if clamped > 0.05 && !hasLoadedCurrentFile {
+                hasLoadedCurrentFile = true
+            }
         }
         if let dur = library.getDoubleProperty(handle, name: "duration"), dur.isFinite, dur > 0 {
             duration = dur
@@ -327,12 +440,22 @@ public final class MPVPlaybackEngine: PlaybackEngine {
            width > 0, height > 0 {
             videoSize = CGSize(width: CGFloat(width), height: CGFloat(height))
         }
-        if let paused = library.getFlagProperty(handle, name: "pause") {
-            if paused && state == .playing {
-                state = .paused
-            } else if !paused && (state == .paused || state == .ready) {
-                state = .playing
-            }
+
+        if case .failed = state { return }
+        if state == .ended { return }
+
+        let paused = library.getFlagProperty(handle, name: "pause") ?? !desiredPlaying
+        let pausedForCache = library.getFlagProperty(handle, name: "paused-for-cache") ?? false
+        let coreIdle = library.getFlagProperty(handle, name: "core-idle") ?? false
+
+        if !hasLoadedCurrentFile {
+            state = paused ? .paused : .loading
+        } else if paused {
+            state = .paused
+        } else if pausedForCache || coreIdle {
+            state = .loading
+        } else {
+            state = .playing
         }
     }
 }

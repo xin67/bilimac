@@ -459,7 +459,8 @@ struct PlayerDanmakuSettingsSheet: View {
                     }
                 }
 
-                Section("类型屏蔽与蒙版") {
+                Section("交互、类型屏蔽与蒙版") {
+                    Toggle("允许点击画面弹幕（点赞 / 复制 / 屏蔽 / 举报）", isOn: $viewModel.settings.danmakuClickable)
                     Toggle("智能防挡弹幕蒙版（人像避让）", isOn: $viewModel.settings.danmakuMaskEnabled)
                     Text("当前状态：\(viewModel.danmakuMaskController.statusDescription)")
                         .font(.caption)

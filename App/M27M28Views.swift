@@ -420,6 +420,7 @@ struct LiveFullscreenSuperChatOverlay: View {
             .frame(width: 260)
             .scaleEffect(scale, anchor: .topLeading)
             .opacity(opacity)
+            .allowsHitTesting(false)
         }
     }
 }

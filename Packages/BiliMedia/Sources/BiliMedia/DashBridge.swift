@@ -126,7 +126,7 @@ public final class DashBridge: Sendable {
         close()
     }
 
-    public func start(source: MediaPlaybackSource) async throws -> URL {
+    public func start(source: MediaPlaybackSource, allowHDRVideoRange: Bool = true) async throws -> URL {
         close()
         state.withLock { $0.isClosed = false }
 
@@ -151,6 +151,13 @@ public final class DashBridge: Sendable {
             audioRanges = nil
         }
 
+        async let videoInitData = fetcher.fetch(
+            urls: source.video.urls,
+            byteRange: videoInitSpan,
+            referer: source.referer,
+            userAgent: source.userAgent
+        )
+
         async let videoSidxData = fetcher.fetch(
             urls: source.video.urls,
             byteRange: videoIndexSpan,
@@ -170,7 +177,8 @@ public final class DashBridge: Sendable {
             )
         }()
 
-        let (vBytes, aBytes) = try await (videoSidxData, audioSidxData)
+        let (vInitBytes, vBytes, aBytes) = try await (videoInitData, videoSidxData, audioSidxData)
+        let videoInitInspection = MP4InitPatcher.inspectAndPatchVideoInit(vInitBytes)
         let (_, videoSegments) = try SegmentIndexParser.parse(vBytes, beginning: videoIndexSpan.lower)
         let videoPlaylist = Self.buildMediaPlaylist(segments: videoSegments)
         let videoTrack = IndexedTrack(
@@ -197,7 +205,12 @@ public final class DashBridge: Sendable {
         }
 
         let token = UUID().uuidString.lowercased()
-        let masterPlaylist = Self.buildMasterPlaylist(video: videoTrack, audio: audioTrack)
+        let masterPlaylist = Self.buildMasterPlaylist(
+            video: videoTrack,
+            audio: audioTrack,
+            detectedVideoRange: videoInitInspection.detectedVideoRange,
+            allowHDRVideoRange: allowHDRVideoRange
+        )
         let session = BridgeSession(
             token: token,
             source: source,
@@ -220,6 +233,7 @@ public final class DashBridge: Sendable {
             $0.listener = listener
             $0.session = session
             $0.initCache.removeAll()
+            $0.initCache["v/init.mp4"] = videoInitInspection.patchedData
         }
 
         let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
@@ -592,12 +606,15 @@ public final class DashBridge: Sendable {
             do {
                 let upstreamData: Data
                 if let cacheKey {
-                    let fullInit = try await fetcher.fetch(
+                    let rawInit = try await fetcher.fetch(
                         urls: track.descriptor.urls,
                         byteRange: span,
                         referer: source.referer,
                         userAgent: source.userAgent
                     )
+                    let fullInit = (cacheKey == "v/init.mp4")
+                        ? MP4InitPatcher.inspectAndPatchVideoInit(rawInit).patchedData
+                        : rawInit
                     self.state.withLock { st in
                         if !st.isClosed {
                             st.initCache[cacheKey] = fullInit
@@ -742,7 +759,12 @@ public final class DashBridge: Sendable {
         state.withLock { _ = $0.tasks.removeValue(forKey: id) }
     }
 
-    private static func buildMasterPlaylist(video: IndexedTrack, audio: IndexedTrack?) -> String {
+    private static func buildMasterPlaylist(
+        video: IndexedTrack,
+        audio: IndexedTrack?,
+        detectedVideoRange: MP4VideoRange? = nil,
+        allowHDRVideoRange: Bool = true
+    ) -> String {
         var lines: [String] = [
             "#EXTM3U",
             "#EXT-X-VERSION:7",
@@ -751,8 +773,9 @@ public final class DashBridge: Sendable {
 
         var totalBandwidth = max(video.descriptor.bandwidth, 1)
         var codecsParts: [String] = []
-        if !video.descriptor.codecs.isEmpty {
-            codecsParts.append(video.descriptor.codecs)
+        let normalizedVideoCodec = MP4InitPatcher.normalizeHLSCodecString(video.descriptor.codecs)
+        if !normalizedVideoCodec.isEmpty {
+            codecsParts.append(normalizedVideoCodec)
         }
 
         if let audio {
@@ -771,10 +794,18 @@ public final class DashBridge: Sendable {
             attrs.append("CODECS=\"\(codecsParts.joined(separator: ","))\"")
         }
         let resolvedVideoRange: String? = {
+            guard allowHDRVideoRange else { return nil }
+            if let detectedVideoRange {
+                switch detectedVideoRange {
+                case .pq: return "PQ"
+                case .hlg: return "HLG"
+                case .sdr: return nil
+                }
+            }
             if let explicit = video.descriptor.videoRange, !explicit.isEmpty {
                 return explicit
             }
-            let lower = video.descriptor.codecs.lowercased()
+            let lower = normalizedVideoCodec.lowercased()
             if lower.hasPrefix("dvh1") || lower.hasPrefix("dvhe") || lower.hasPrefix("dav1")
                 || lower.hasPrefix("hev1.2.") || lower.hasPrefix("hvc1.2.") {
                 return "PQ"

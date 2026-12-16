@@ -112,13 +112,16 @@ public struct SearchService: Sendable {
         keyword: String,
         page: Int = 1,
         order: SearchOrder = .totalrank,
-        duration: Int = 0
+        duration: Int = 0,
+        tids: Int = 0,
+        pubTimeBegin: Int64 = 0,
+        pubTimeEnd: Int64 = 0
     ) async throws -> SearchVideoPage {
         guard let url = URL(string: "\(BiliHost.api)/x/web-interface/wbi/search/type") else {
             throw BiliAPIError.invalidURL
         }
 
-        let queryItems = [
+        var queryItems = [
             SignedQueryItem(name: "search_type", value: "video"),
             SignedQueryItem(name: "keyword", value: keyword),
             SignedQueryItem(name: "page", value: String(page)),
@@ -128,6 +131,13 @@ public struct SearchService: Sendable {
             SignedQueryItem(name: "platform", value: "pc"),
             SignedQueryItem(name: "web_location", value: "1430654"),
         ]
+        if tids > 0 {
+            queryItems.append(SignedQueryItem(name: "tids", value: String(tids)))
+        }
+        if pubTimeBegin > 0 && pubTimeEnd > 0 {
+            queryItems.append(SignedQueryItem(name: "pubtime_begin_s", value: String(pubTimeBegin)))
+            queryItems.append(SignedQueryItem(name: "pubtime_end_s", value: String(pubTimeEnd)))
+        }
 
         let encodedKeyword = BiliCrypto.rfc3986Encode(keyword)
         let headers = [
@@ -241,12 +251,14 @@ public struct SearchService: Sendable {
                     let showName: String?
                     let icon: String?
                     let position: Int?
+                    let showLiveIcon: Bool?
 
                     private enum CodingKeys: String, CodingKey {
                         case keyword
                         case showName = "show_name"
                         case icon
                         case position
+                        case showLiveIcon = "show_live_icon"
                     }
                 }
 
@@ -274,14 +286,174 @@ public struct SearchService: Sendable {
                 keyword: keyword,
                 showName: entry.showName ?? keyword,
                 icon: entry.icon ?? "",
-                position: entry.position ?? (idx + 1)
+                position: entry.position ?? (idx + 1),
+                showLiveIcon: entry.showLiveIcon ?? false
+            )
+        }
+    }
+
+    /// PiliPlus 完整热搜榜接口 (`/x/v2/search/trending/ranking`)，支持置顶 `top_list`、`show_live_icon` 与 `icon` 徽标
+    public func fetchTrendingRanking(
+        limit: Int = 10,
+        includeTopList: Bool = false
+    ) async throws -> SearchTrendingResult {
+        guard let url = URL(string: "\(BiliHost.api)/x/v2/search/trending/ranking") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        struct RankingPayload: Decodable, Sendable {
+            struct Entry: Decodable, Sendable {
+                let keyword: String?
+                let showName: String?
+                let icon: String?
+                let position: Int?
+                let showLiveIcon: Bool?
+                let recommendReason: String?
+
+                private enum CodingKeys: String, CodingKey {
+                    case keyword
+                    case showName = "show_name"
+                    case icon
+                    case position
+                    case showLiveIcon = "show_live_icon"
+                    case recommendReason = "recommend_reason"
+                }
+            }
+
+            let list: [Entry]?
+            let topList: [Entry]?
+
+            private enum CodingKeys: String, CodingKey {
+                case list
+                case topList = "top_list"
+            }
+        }
+
+        do {
+            let payload: RankingPayload = try await client.request(
+                url: url,
+                method: .get,
+                queryItems: [
+                    SignedQueryItem(name: "limit", value: String(max(1, limit))),
+                ],
+                headers: ["Referer": BiliHost.web],
+                role: .recommend,
+                signing: .none
+            )
+
+            var combined: [SearchTrendingItem] = []
+            var topCount = 0
+            if includeTopList, let tops = payload.topList {
+                for (idx, entry) in tops.enumerated() {
+                    let keyword = (entry.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !keyword.isEmpty else { continue }
+                    combined.append(
+                        SearchTrendingItem(
+                            keyword: keyword,
+                            showName: entry.showName ?? keyword,
+                            icon: entry.icon ?? "",
+                            position: idx + 1,
+                            showLiveIcon: entry.showLiveIcon ?? false,
+                            recommendReason: (entry.recommendReason ?? "").replacingOccurrences(of: "·", with: " "),
+                            isTopPinned: true
+                        )
+                    )
+                }
+                topCount = combined.count
+            }
+
+            for (idx, entry) in (payload.list ?? []).enumerated() {
+                let keyword = (entry.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !keyword.isEmpty else { continue }
+                combined.append(
+                    SearchTrendingItem(
+                        keyword: keyword,
+                        showName: entry.showName ?? keyword,
+                        icon: entry.icon ?? "",
+                        position: entry.position ?? (idx + 1),
+                        showLiveIcon: entry.showLiveIcon ?? false,
+                        recommendReason: (entry.recommendReason ?? "").replacingOccurrences(of: "·", with: " "),
+                        isTopPinned: false
+                    )
+                )
+            }
+
+            if !combined.isEmpty {
+                return SearchTrendingResult(items: combined, topCount: topCount)
+            }
+        } catch {
+            // Fallback to web square trending endpoint below
+        }
+
+        let fallback = try await fetchTrending(limit: limit)
+        return SearchTrendingResult(items: fallback, topCount: 0)
+    }
+
+    /// PiliPlus 搜索发现接口 (`https://app.bilibili.com/x/v2/search/recommend`)
+    public func fetchSearchRecommend() async throws -> [SearchTrendingItem] {
+        guard let url = URL(string: "\(BiliHost.app)/x/v2/search/recommend") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        struct RecommendPayload: Decodable, Sendable {
+            struct Entry: Decodable, Sendable {
+                let keyword: String?
+                let showName: String?
+                let icon: String?
+                let showLiveIcon: Bool?
+                let recommendReason: String?
+
+                private enum CodingKeys: String, CodingKey {
+                    case keyword
+                    case showName = "show_name"
+                    case icon
+                    case showLiveIcon = "show_live_icon"
+                    case recommendReason = "recommend_reason"
+                }
+            }
+
+            let list: [Entry]?
+        }
+
+        let payload: RecommendPayload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: [
+                SignedQueryItem(name: "build", value: "8430300"),
+                SignedQueryItem(name: "channel", value: "master"),
+                SignedQueryItem(name: "version", value: "8.43.0"),
+                SignedQueryItem(name: "c_locale", value: "zh_CN"),
+                SignedQueryItem(name: "mobi_app", value: "android"),
+                SignedQueryItem(name: "platform", value: "android"),
+                SignedQueryItem(name: "s_locale", value: "zh_CN"),
+                SignedQueryItem(name: "from", value: "2"),
+            ],
+            role: .recommend,
+            signing: .none
+        )
+
+        return (payload.list ?? []).enumerated().compactMap { idx, entry in
+            let keyword = (entry.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !keyword.isEmpty else { return nil }
+            let reason = (entry.recommendReason ?? "")
+                .replacingOccurrences(of: "·", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return SearchTrendingItem(
+                keyword: keyword,
+                showName: entry.showName ?? keyword,
+                icon: entry.icon ?? "",
+                position: idx + 1,
+                showLiveIcon: entry.showLiveIcon ?? false,
+                recommendReason: reason
             )
         }
     }
 
     public func searchUsers(
         keyword: String,
-        page: Int = 1
+        page: Int = 1,
+        order: SearchUserOrder = .defaultOrder,
+        userType: SearchUserTypeFilter = .all
     ) async throws -> SearchUserPage {
         guard let url = URL(string: "\(BiliHost.api)/x/web-interface/wbi/search/type") else {
             throw BiliAPIError.invalidURL
@@ -335,7 +507,7 @@ public struct SearchService: Sendable {
             }
         }
 
-        let queryItems = [
+        var queryItems = [
             SignedQueryItem(name: "search_type", value: "bili_user"),
             SignedQueryItem(name: "keyword", value: keyword),
             SignedQueryItem(name: "page", value: String(max(1, page))),
@@ -343,6 +515,13 @@ public struct SearchService: Sendable {
             SignedQueryItem(name: "platform", value: "pc"),
             SignedQueryItem(name: "web_location", value: "1430654"),
         ]
+        if !order.orderParam.isEmpty {
+            queryItems.append(SignedQueryItem(name: "order", value: order.orderParam))
+            queryItems.append(SignedQueryItem(name: "order_sort", value: String(order.orderSortParam)))
+        }
+        if userType != .all {
+            queryItems.append(SignedQueryItem(name: "user_type", value: String(userType.rawValue)))
+        }
 
         let payload: SearchUserResponsePayload = try await client.request(
             url: url,
@@ -491,9 +670,106 @@ public struct SearchService: Sendable {
         )
     }
 
-    public func searchArticles(
+    public func searchLiveRooms(
         keyword: String,
         page: Int = 1
+    ) async throws -> SearchLivePage {
+        guard let url = URL(string: "\(BiliHost.api)/x/web-interface/wbi/search/type") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        struct SearchLiveResponsePayload: Decodable, Sendable {
+            struct Entry: Decodable, Sendable {
+                let roomid: Int64?
+                let uid: Int64?
+                let title: String?
+                let uname: String?
+                let uface: String?
+                let userCover: String?
+                let cover: String?
+                let online: Int64?
+                let cateName: String?
+
+                private enum CodingKeys: String, CodingKey {
+                    case roomid
+                    case uid
+                    case title
+                    case uname
+                    case uface
+                    case userCover = "user_cover"
+                    case cover
+                    case online
+                    case cateName = "cate_name"
+                }
+            }
+
+            let page: Int?
+            let pagesize: Int?
+            let numResults: Int?
+            let numPages: Int?
+            let vVoucher: String?
+            let result: [Entry]?
+
+            private enum CodingKeys: String, CodingKey {
+                case page
+                case pagesize
+                case numResults
+                case numPages
+                case vVoucher = "v_voucher"
+                case result
+            }
+        }
+
+        let payload: SearchLiveResponsePayload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: [
+                SignedQueryItem(name: "search_type", value: "live_room"),
+                SignedQueryItem(name: "keyword", value: keyword),
+                SignedQueryItem(name: "page", value: String(max(1, page))),
+                SignedQueryItem(name: "page_size", value: "20"),
+                SignedQueryItem(name: "platform", value: "pc"),
+                SignedQueryItem(name: "web_location", value: "1430654"),
+            ],
+            headers: ["Referer": BiliHost.web],
+            role: .recommend,
+            signing: .wbi
+        )
+
+        if let voucher = payload.vVoucher, !voucher.isEmpty {
+            throw BiliAPIError.apiError(code: -352, message: "触发风控验证")
+        }
+
+        let items = (payload.result ?? []).compactMap { entry -> LiveRoomCard? in
+            guard let roomId = entry.roomid, roomId > 0 else { return nil }
+            let coverStr = (entry.userCover?.isEmpty == false ? entry.userCover : entry.cover) ?? ""
+            return LiveRoomCard(
+                roomId: roomId,
+                uid: entry.uid ?? 0,
+                title: BiliHTMLCleaner.stripHighlightTags(entry.title ?? ""),
+                uname: BiliHTMLCleaner.stripHighlightTags(entry.uname ?? ""),
+                face: entry.uface ?? "",
+                cover: coverStr,
+                areaName: entry.cateName ?? "",
+                parentAreaName: "",
+                online: entry.online ?? 0
+            )
+        }
+
+        return SearchLivePage(
+            page: payload.page ?? page,
+            pageSize: payload.pagesize ?? 20,
+            numResults: payload.numResults ?? items.count,
+            numPages: payload.numPages ?? 1,
+            items: items
+        )
+    }
+
+    public func searchArticles(
+        keyword: String,
+        page: Int = 1,
+        order: SearchArticleOrder = .totalrank,
+        categoryId: Int = 0
     ) async throws -> SearchArticlePage {
         guard let url = URL(string: "\(BiliHost.api)/x/web-interface/wbi/search/type") else {
             throw BiliAPIError.invalidURL
@@ -541,17 +817,23 @@ public struct SearchService: Sendable {
             }
         }
 
+        var queryItems = [
+            SignedQueryItem(name: "search_type", value: "article"),
+            SignedQueryItem(name: "keyword", value: keyword),
+            SignedQueryItem(name: "page", value: String(max(1, page))),
+            SignedQueryItem(name: "page_size", value: "20"),
+            SignedQueryItem(name: "order", value: order.rawValue),
+            SignedQueryItem(name: "platform", value: "pc"),
+            SignedQueryItem(name: "web_location", value: "1430654"),
+        ]
+        if categoryId > 0 {
+            queryItems.append(SignedQueryItem(name: "category_id", value: String(categoryId)))
+        }
+
         let payload: SearchArticleResponsePayload = try await client.request(
             url: url,
             method: .get,
-            queryItems: [
-                SignedQueryItem(name: "search_type", value: "article"),
-                SignedQueryItem(name: "keyword", value: keyword),
-                SignedQueryItem(name: "page", value: String(max(1, page))),
-                SignedQueryItem(name: "page_size", value: "20"),
-                SignedQueryItem(name: "platform", value: "pc"),
-                SignedQueryItem(name: "web_location", value: "1430654"),
-            ],
+            queryItems: queryItems,
             headers: ["Referer": BiliHost.web],
             role: .recommend,
             signing: .wbi

@@ -138,6 +138,22 @@ enum PlayerQuickAction: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum DynamicLayoutMode: String, CaseIterable, Identifiable, Sendable {
+    case adaptive = "adaptive"
+    case twoColumn = "twoColumn"
+    case singleColumn = "singleColumn"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .adaptive: return "多列自适应瀑布流"
+        case .twoColumn: return "双列"
+        case .singleColumn: return "单列"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AppSettings {
@@ -254,6 +270,7 @@ final class AppSettings {
         static let dynamicAntiFraudEnabled = "bilimac.pref.dynamicAntiFraudEnabled"
         static let dynamicShowLiveUps = "bilimac.pref.dynamicShowLiveUps"
         static let dynamicWaterfallLayout = "bilimac.pref.dynamicWaterfallLayout"
+        static let dynamicLayoutMode = "bilimac.pref.dynamicLayoutMode"
         static let hideLikedMessages = "bilimac.pref.hideLikedMessages"
         static let defaultQuickFavFolderId = "bilimac.pref.defaultQuickFavFolderId"
         static let recommendSourceApp = "bilimac.pref.recommendSourceApp"
@@ -527,9 +544,11 @@ final class AppSettings {
     }
     var maxCacheSizeMB: Int {
         didSet {
-            let clamped = max(64, min(4096, maxCacheSizeMB))
+            let clamped = max(32, min(2048, maxCacheSizeMB))
             defaults.set(clamped, forKey: Keys.maxCacheSizeMB)
-            URLCache.shared.diskCapacity = clamped * 1024 * 1024
+            URLCache.shared.memoryCapacity = 8 * 1024 * 1024
+            URLCache.shared.diskCapacity = min(clamped, 24) * 1024 * 1024
+            BiliImageCache.shared.updateDiskLimit(megabytes: clamped)
         }
     }
 
@@ -596,6 +615,15 @@ final class AppSettings {
     }
     var dynamicShowLiveUps: Bool {
         didSet { defaults.set(dynamicShowLiveUps, forKey: Keys.dynamicShowLiveUps) }
+    }
+    var dynamicLayoutMode: DynamicLayoutMode {
+        didSet {
+            defaults.set(dynamicLayoutMode.rawValue, forKey: Keys.dynamicLayoutMode)
+            let waterfall = dynamicLayoutMode != .singleColumn
+            if dynamicWaterfallLayout != waterfall {
+                dynamicWaterfallLayout = waterfall
+            }
+        }
     }
     var dynamicWaterfallLayout: Bool {
         didSet { defaults.set(dynamicWaterfallLayout, forKey: Keys.dynamicWaterfallLayout) }
@@ -667,7 +695,11 @@ final class AppSettings {
         didSet { defaults.set(min(130, max(80, uiScalePercent)), forKey: Keys.uiScalePercent) }
     }
     var imageQualityPercent: Int {
-        didSet { defaults.set(min(100, max(30, imageQualityPercent)), forKey: Keys.imageQualityPercent) }
+        didSet {
+            let clamped = min(100, max(30, imageQualityPercent))
+            defaults.set(clamped, forKey: Keys.imageQualityPercent)
+            BiliImageQualityStore.update(clamped)
+        }
     }
     var previewLivePhoto: Bool {
         didSet { defaults.set(previewLivePhoto, forKey: Keys.previewLivePhoto) }
@@ -707,6 +739,7 @@ final class AppSettings {
             isEnabled: danmakuEnabled,
             opacity: danmakuOpacity,
             fontSizeScale: danmakuFontScale,
+            lineHeight: danmakuLineHeight,
             speedMultiplier: danmakuSpeed,
             displayAreaRatio: danmakuAreaRatio,
             blockScroll: danmakuBlockScroll,
@@ -817,9 +850,11 @@ final class AppSettings {
         self.enableSearchSuggest = defaults.object(forKey: Keys.enableSearchSuggest) as? Bool ?? true
         self.recordSearchHistory = defaults.object(forKey: Keys.recordSearchHistory) as? Bool ?? true
         let storedMaxCache = defaults.integer(forKey: Keys.maxCacheSizeMB)
-        let resolvedMaxCache = storedMaxCache >= 64 ? storedMaxCache : 512
+        let resolvedMaxCache = storedMaxCache >= 32 ? min(2048, storedMaxCache) : 64
         self.maxCacheSizeMB = resolvedMaxCache
-        URLCache.shared.diskCapacity = resolvedMaxCache * 1024 * 1024
+        URLCache.shared.memoryCapacity = 8 * 1024 * 1024
+        URLCache.shared.diskCapacity = min(resolvedMaxCache, 24) * 1024 * 1024
+        BiliImageCache.shared.updateDiskLimit(megabytes: resolvedMaxCache)
 
         if let savedSpeeds = defaults.array(forKey: Keys.customSpeedPresets) as? [Double], !savedSpeeds.isEmpty {
             self.customSpeedPresets = savedSpeeds.map(Float.init)
@@ -849,7 +884,18 @@ final class AppSettings {
         self.blockedDynamicKeywords = defaults.stringArray(forKey: Keys.blockedDynamicKeywords) ?? []
         self.dynamicAntiFraudEnabled = defaults.object(forKey: Keys.dynamicAntiFraudEnabled) as? Bool ?? true
         self.dynamicShowLiveUps = defaults.object(forKey: Keys.dynamicShowLiveUps) as? Bool ?? true
-        self.dynamicWaterfallLayout = defaults.bool(forKey: Keys.dynamicWaterfallLayout)
+        let savedLayoutMode: DynamicLayoutMode = {
+            if let raw = defaults.string(forKey: Keys.dynamicLayoutMode),
+               let parsed = DynamicLayoutMode(rawValue: raw) {
+                return parsed
+            }
+            if let legacyBool = defaults.object(forKey: Keys.dynamicWaterfallLayout) as? Bool {
+                return legacyBool ? .adaptive : .singleColumn
+            }
+            return .adaptive
+        }()
+        self.dynamicLayoutMode = savedLayoutMode
+        self.dynamicWaterfallLayout = savedLayoutMode != .singleColumn
         self.hideLikedMessages = defaults.bool(forKey: Keys.hideLikedMessages)
         self.defaultQuickFavFolderId = Int64(defaults.integer(forKey: Keys.defaultQuickFavFolderId))
         self.recommendSourceApp = defaults.bool(forKey: Keys.recommendSourceApp)
@@ -870,13 +916,15 @@ final class AppSettings {
         self.minimizeToTray = defaults.bool(forKey: Keys.minimizeToTray)
         self.sidebarOrder = defaults.stringArray(forKey: Keys.sidebarOrder) ?? []
         self.hiddenSidebarItems = defaults.stringArray(forKey: Keys.hiddenSidebarItems) ?? []
-        self.customAccentHex = defaults.string(forKey: Keys.customAccentHex) ?? "#FB7299"
+        self.customAccentHex = defaults.string(forKey: Keys.customAccentHex) ?? ""
         self.pureBlackTheme = defaults.bool(forKey: Keys.pureBlackTheme)
         let storedScale = defaults.integer(forKey: Keys.uiScalePercent)
         self.uiScalePercent = storedScale >= 80 ? min(130, storedScale) : 100
         let storedImgQ = defaults.integer(forKey: Keys.imageQualityPercent)
-        self.imageQualityPercent = storedImgQ >= 30 ? min(100, storedImgQ) : 85
+        let resolvedImgQ = storedImgQ >= 30 ? min(100, storedImgQ) : 85
+        self.imageQualityPercent = resolvedImgQ
         self.previewLivePhoto = defaults.object(forKey: Keys.previewLivePhoto) as? Bool ?? true
+        BiliImageQualityStore.update(resolvedImgQ)
     }
 
     func blockUp(mid: Int64, name: String) {
@@ -901,6 +949,9 @@ final class AppSettings {
     func shouldFilterFeedItem(_ item: VideoCardItem) -> Bool {
         if item.owner.mid > 0 && blockedUpMids.contains(item.owner.mid) {
             return true
+        }
+        if recommendExemptFollowed && item.isFollowed {
+            return false
         }
         if minVideoDurationSeconds > 0 && item.duration > 0 && item.duration < minVideoDurationSeconds {
             return true

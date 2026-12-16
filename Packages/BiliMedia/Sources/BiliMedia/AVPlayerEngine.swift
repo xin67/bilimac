@@ -54,6 +54,7 @@ public final class AVPlayerEngine: PlaybackEngine {
     private var presentationSizeObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
+    private var failedToEndObserver: NSObjectProtocol?
 
     public init(byteFetcher: any MediaByteFetching = URLSessionMediaByteFetcher()) {
         self.byteFetcher = byteFetcher
@@ -70,7 +71,10 @@ public final class AVPlayerEngine: PlaybackEngine {
             let playerItem: AVPlayerItem
             if source.video.initializationRange != nil, source.video.indexRange != nil {
                 let bridge = DashBridge(fetcher: byteFetcher)
-                let masterURL = try await bridge.start(source: source)
+                let masterURL = try await bridge.start(
+                    source: source,
+                    allowHDRVideoRange: AVPlayer.eligibleForHDRPlayback
+                )
                 self.dashBridge = bridge
                 let asset = AVURLAsset(url: masterURL)
                 playerItem = AVPlayerItem(asset: asset)
@@ -150,6 +154,10 @@ public final class AVPlayerEngine: PlaybackEngine {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
+        if let failedToEndObserver {
+            NotificationCenter.default.removeObserver(failedToEndObserver)
+            self.failedToEndObserver = nil
+        }
 
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -178,7 +186,7 @@ public final class AVPlayerEngine: PlaybackEngine {
 
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
             let itemStatus = observedItem.status
-            let itemErrorMessage = observedItem.error?.localizedDescription
+            let itemErrorMessage = Self.describePlayerItemError(observedItem, fallbackError: observedItem.error)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 switch itemStatus {
@@ -256,6 +264,51 @@ public final class AVPlayerEngine: PlaybackEngine {
             Task { @MainActor [weak self] in
                 self?.state = .ended
             }
+        }
+
+        failedToEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] notification in
+            let notifError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            let msg = Self.describePlayerItemError(item, fallbackError: notifError) ?? "AVPlayer failed to play to end"
+            Task { @MainActor [weak self] in
+                self?.state = .failed(msg)
+            }
+        }
+    }
+
+    private nonisolated static func describePlayerItemError(_ item: AVPlayerItem, fallbackError: Error?) -> String? {
+        let nsErr = (fallbackError ?? item.error) as NSError?
+        let base: String? = {
+            guard let nsErr else { return nil }
+            if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError {
+                return "\(nsErr.localizedDescription) [\(underlying.domain):\(underlying.code)]"
+            }
+            return "\(nsErr.localizedDescription) [\(nsErr.domain):\(nsErr.code)]"
+        }()
+        let lastEvent = item.errorLog()?.events.last
+        let logDetail: String? = {
+            guard let lastEvent else { return nil }
+            let comment = lastEvent.errorComment ?? ""
+            if !comment.isEmpty {
+                return "status \(lastEvent.errorStatusCode): \(comment)"
+            }
+            if lastEvent.errorStatusCode != 0 {
+                return "status \(lastEvent.errorStatusCode)"
+            }
+            return nil
+        }()
+        switch (base, logDetail) {
+        case let (b?, l?) where !b.contains(l):
+            return "\(b) (\(l))"
+        case let (b?, _):
+            return b
+        case let (nil, l?):
+            return l
+        default:
+            return nil
         }
     }
 }

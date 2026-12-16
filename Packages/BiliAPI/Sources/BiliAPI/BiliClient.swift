@@ -50,6 +50,8 @@ public actor BiliClient {
     private let baseConfiguration: URLSessionConfiguration
     private var session: URLSession
     private var maxRetryAttempts: Int = 3
+    private var appliedProxyHostPort: String = ""
+    private var appliedEnableHTTP2: Bool = true
     private let decoder: JSONDecoder
     private var fingerprintTask: Task<Void, Never>?
 
@@ -69,13 +71,26 @@ public actor BiliClient {
         self.decoder = JSONDecoder()
     }
 
-    /// 应用高级网络配置（HTTP/SOCKS 代理、自动重试次数），动态重建底层 URLSession
+    /// 应用高级网络配置（HTTP/SOCKS 代理、HTTP/2 开关、自动重试次数），仅在代理或协议配置变化时重建底层 URLSession，避免冷启动误中断并发请求
     public func applyNetworkConfig(_ config: NetworkAdvancedConfig) {
+        self.maxRetryAttempts = max(1, min(6, config.retryCount + 1))
+        let rawProxy = config.proxyHostPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard rawProxy != appliedProxyHostPort || config.enableHTTP2 != appliedEnableHTTP2 else { return }
+        appliedProxyHostPort = rawProxy
+        appliedEnableHTTP2 = config.enableHTTP2
+
         let nextConfig = (baseConfiguration.copy() as? URLSessionConfiguration) ?? .ephemeral
         nextConfig.httpCookieStorage = nil
         nextConfig.httpShouldSetCookies = false
+        if !config.enableHTTP2 {
+            nextConfig.httpMaximumConnectionsPerHost = 6
+            var additional = nextConfig.httpAdditionalHeaders ?? [:]
+            additional["Connection"] = "keep-alive"
+            nextConfig.httpAdditionalHeaders = additional
+        } else {
+            nextConfig.httpMaximumConnectionsPerHost = 12
+        }
 
-        let rawProxy = config.proxyHostPort.trimmingCharacters(in: .whitespacesAndNewlines)
         if !rawProxy.isEmpty {
             let parsedURL: URL? = rawProxy.contains("://")
                 ? URL(string: rawProxy)
@@ -105,7 +120,6 @@ public actor BiliClient {
             nextConfig.connectionProxyDictionary = nil
         }
 
-        self.maxRetryAttempts = max(1, min(6, config.retryCount + 1))
         let oldSession = self.session
         self.session = URLSession(configuration: nextConfig)
         oldSession.finishTasksAndInvalidate()
@@ -156,7 +170,7 @@ public actor BiliClient {
             }
         }
 
-        let request = try await router.prepareRequest(
+        var request = try await router.prepareRequest(
             url: url,
             method: method,
             queryItems: queryItems,
@@ -167,6 +181,7 @@ public actor BiliClient {
             wbiMixinKey: wbiMixinKey,
             timestamp: timestamp
         )
+        request.assumesHTTP3Capable = appliedEnableHTTP2
 
         let (data, httpResponse) = try await executeWithRetry(
             request: request,
@@ -178,8 +193,10 @@ public actor BiliClient {
     }
 
     public func performRawRequest(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let isIdempotentGet = (request.httpMethod ?? "GET").uppercased() == "GET"
-        return try await executeWithRetry(request: request, allowRetry: isIdempotentGet)
+        var configured = request
+        configured.assumesHTTP3Capable = appliedEnableHTTP2
+        let isIdempotentGet = (configured.httpMethod ?? "GET").uppercased() == "GET"
+        return try await executeWithRetry(request: configured, allowRetry: isIdempotentGet)
     }
 
     private func executeWithRetry(
@@ -214,10 +231,14 @@ public actor BiliClient {
                     .timedOut,
                     .networkConnectionLost,
                     .cannotConnectToHost,
+                    .cannotFindHost,
                     .dnsLookupFailed,
+                    .notConnectedToInternet,
+                    .secureConnectionFailed,
+                    .resourceUnavailable,
                 ]
                 if retryableCodes.contains(urlError.code) && attempt + 1 < maxAttempts {
-                    let delayMs = attempt == 0 ? 350 : 800
+                    let delayMs = attempt == 0 ? 350 : 850
                     try await Task.sleep(for: .milliseconds(delayMs))
                     continue
                 }
@@ -281,6 +302,7 @@ public actor BiliClient {
 
         if signing == .wbi && envelope.code == -352 {
             await ensureAnonymousFingerprintCoalesced()
+            _ = try? await router.activateBuvidIfNeeded(for: role, using: self)
             _ = try? await refreshWbiMixinKey()
             envelope = try await sendEnvelope(
                 url: url,

@@ -274,6 +274,7 @@ private struct PlayURLPayload: Decodable, Sendable {
     let supportFormats: [SupportFormatPayload]?
     let dash: DashPayload?
     let durl: [DurlPayload]?
+    let lastPlayTime: Int64?
 
     private enum CodingKeys: String, CodingKey {
         case quality
@@ -282,9 +283,10 @@ private struct PlayURLPayload: Decodable, Sendable {
         case supportFormats = "support_formats"
         case dash
         case durl
+        case lastPlayTime = "last_play_time"
     }
 
-    func toPlayStreamInfo(fallbackQN: Int) -> PlayStreamInfo {
+    func toPlayStreamInfo(fallbackQN: Int, overrideLastPlayTimeMs: Int64? = nil) -> PlayStreamInfo {
         let dashInfo = dash.map { rawDash -> DashInfo in
             var mergedAudio = (rawDash.audio ?? []).map { $0.toModel() }
             var seenKeys = Set(mergedAudio.map { "\($0.id)|\($0.baseURL)" })
@@ -324,13 +326,15 @@ private struct PlayURLPayload: Decodable, Sendable {
             )
         }
 
+        let resolvedLastPlayTime = overrideLastPlayTimeMs ?? lastPlayTime ?? 0
         return PlayStreamInfo(
             quality: quality ?? fallbackQN,
             acceptQuality: acceptQuality ?? [],
             acceptDescription: acceptDescription ?? [],
             supportFormats: (supportFormats ?? []).compactMap { $0.toModel() },
             dash: dashInfo,
-            durl: durlStreams
+            durl: durlStreams,
+            lastPlayTimeMs: max(0, resolvedLastPlayTime)
         )
     }
 }
@@ -344,13 +348,29 @@ private struct PgcPlayURLV2Envelope: Decodable, Sendable {
         }
     }
 
+    struct WatchProgressInfo: Decodable, Sendable {
+        let currentWatchProgress: Int64?
+        let currentProgress: Int64?
+
+        private enum CodingKeys: String, CodingKey {
+            case currentWatchProgress = "current_watch_progress"
+            case currentProgress = "current_progress"
+        }
+
+        var resolvedMs: Int64 {
+            currentWatchProgress ?? currentProgress ?? 0
+        }
+    }
+
     struct DataBody: Decodable, Sendable {
         let videoInfo: PlayURLPayload?
         let arc: ArcInfo?
+        let watchProgress: WatchProgressInfo?
 
         private enum CodingKeys: String, CodingKey {
             case videoInfo = "video_info"
             case arc
+            case watchProgress = "watch_progress"
         }
     }
 
@@ -361,6 +381,30 @@ private struct PgcPlayURLV2Envelope: Decodable, Sendable {
 }
 
 private struct PgcPlayURLV1Envelope: Decodable, Sendable {
+    struct WatchProgressInfo: Decodable, Sendable {
+        let currentWatchProgress: Int64?
+
+        private enum CodingKeys: String, CodingKey {
+            case currentWatchProgress = "current_watch_progress"
+        }
+    }
+
+    struct UserStatusInfo: Decodable, Sendable {
+        let watchProgress: WatchProgressInfo?
+
+        private enum CodingKeys: String, CodingKey {
+            case watchProgress = "watch_progress"
+        }
+    }
+
+    struct BusinessInfo: Decodable, Sendable {
+        let userStatus: UserStatusInfo?
+
+        private enum CodingKeys: String, CodingKey {
+            case userStatus = "user_status"
+        }
+    }
+
     struct ResultBody: Decodable, Sendable {
         let videoInfo: PlayURLPayload?
         let quality: Int?
@@ -369,6 +413,8 @@ private struct PgcPlayURLV1Envelope: Decodable, Sendable {
         let supportFormats: [PlayURLPayload.SupportFormatPayload]?
         let dash: PlayURLPayload.DashPayload?
         let durl: [PlayURLPayload.DurlPayload]?
+        let lastPlayTime: Int64?
+        let playViewBusinessInfo: BusinessInfo?
 
         private enum CodingKeys: String, CodingKey {
             case videoInfo = "video_info"
@@ -378,6 +424,12 @@ private struct PgcPlayURLV1Envelope: Decodable, Sendable {
             case supportFormats = "support_formats"
             case dash
             case durl
+            case lastPlayTime = "last_play_time"
+            case playViewBusinessInfo = "play_view_business_info"
+        }
+
+        var resolvedLastPlayTimeMs: Int64 {
+            playViewBusinessInfo?.userStatus?.watchProgress?.currentWatchProgress ?? lastPlayTime ?? 0
         }
 
         var resolvedPayload: PlayURLPayload? {
@@ -389,7 +441,8 @@ private struct PgcPlayURLV1Envelope: Decodable, Sendable {
                     acceptDescription: acceptDescription,
                     supportFormats: supportFormats,
                     dash: dash,
-                    durl: durl
+                    durl: durl,
+                    lastPlayTime: lastPlayTime
                 )
             }
             return nil
@@ -633,7 +686,10 @@ public struct VideoService: Sendable {
             let isDrm = body?.arc?.isDrm ?? false
             if !isDrm, let videoInfo = body?.videoInfo,
                (videoInfo.dash?.video?.isEmpty == false || videoInfo.durl?.isEmpty == false) {
-                return videoInfo.toPlayStreamInfo(fallbackQN: qn)
+                return videoInfo.toPlayStreamInfo(
+                    fallbackQN: qn,
+                    overrideLastPlayTimeMs: body?.watchProgress?.resolvedMs
+                )
             }
         }
 
@@ -672,7 +728,10 @@ public struct VideoService: Sendable {
                 message: v1Envelope.message ?? "番剧播放地址解析失败（可能需要大会员或受地区/DRM 限制）"
             )
         }
-        return resolved.toPlayStreamInfo(fallbackQN: qn)
+        return resolved.toPlayStreamInfo(
+            fallbackQN: qn,
+            overrideLastPlayTimeMs: v1Envelope.result?.resolvedLastPlayTimeMs
+        )
     }
 
     /// Fetches a single-file muxed MP4 (`durl`) stream URL suitable for DLNA / AirPlay TV casting.
@@ -889,7 +948,11 @@ public struct VideoService: Sendable {
         aid: Int64,
         cid: Int64,
         playedTime: Int,
-        playType: Int = 0
+        playType: Int = 0,
+        bvid: String = "",
+        epId: Int64 = 0,
+        seasonId: Int64 = 0,
+        pgcType: Int = 0
     ) async throws {
         guard let creds = try await client.router.credentials(for: .heartbeat),
               creds.isLoggedIn,
@@ -901,23 +964,53 @@ public struct VideoService: Sendable {
             throw BiliAPIError.invalidURL
         }
 
-        let safeTime = max(0, playedTime)
-        let formBody = [
-            "aid=\(aid)",
-            "cid=\(cid)",
-            "played_time=\(safeTime)",
-            "realtime=\(safeTime)",
-            "type=3",
-            "sub_type=0",
-            "play_type=\(playType)",
-            "dt=2",
-            "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))",
-        ].joined(separator: "&")
+        let isPgc = epId > 0 || seasonId > 0
+        let videoType = isPgc ? 4 : 3
+        let subType = isPgc ? pgcType : 0
+        let reportedPlayedTime = playedTime < 0 ? -1 : playedTime
+        let reportedRealtime = max(0, playedTime)
+
+        var fields: [String] = []
+        if !bvid.isEmpty {
+            fields.append("bvid=\(BiliCrypto.rfc3986Encode(bvid))")
+        }
+        if aid > 0 {
+            fields.append("aid=\(aid)")
+        }
+        fields.append("cid=\(cid)")
+        if epId > 0 {
+            fields.append("epid=\(epId)")
+        }
+        if seasonId > 0 {
+            fields.append("sid=\(seasonId)")
+        }
+        fields.append("type=\(videoType)")
+        fields.append("sub_type=\(subType)")
+        fields.append("played_time=\(reportedPlayedTime)")
+        fields.append("realtime=\(reportedRealtime)")
+        fields.append("play_type=\(playType)")
+        fields.append("dt=2")
+        fields.append("csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))")
+        let formBody = fields.joined(separator: "&")
+
+        let referer: String = {
+            if epId > 0 {
+                return "\(BiliHost.web)/bangumi/play/ep\(epId)"
+            }
+            if !bvid.isEmpty {
+                return "\(BiliHost.web)/video/\(bvid)/"
+            }
+            return "\(BiliHost.web)/"
+        }()
 
         let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
             url: url,
             method: .post,
-            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            headers: [
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Origin": BiliHost.web,
+                "Referer": referer,
+            ],
             body: Data(formBody.utf8),
             role: .heartbeat,
             signing: .none

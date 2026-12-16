@@ -53,36 +53,55 @@ public enum BiliTypography {
     public static let hudTimeSecondary: Font = .system(size: 10.5, weight: .regular, design: .rounded).monospacedDigit()
     public static let technicalCode: Font = .system(size: 11, weight: .regular, design: .monospaced)
 
-    public static func font(for style: BiliTextStyle) -> Font {
+    public static func font(for style: BiliTextStyle, scale: CGFloat = 1.0) -> Font {
+        let clampedScale = max(0.75, min(1.5, scale))
+        if abs(clampedScale - 1.0) < 0.005 {
+            switch style {
+            case .pageTitle: return pageTitle
+            case .sectionTitle: return sectionTitle
+            case .cardTitle: return cardTitle
+            case .rowTitle: return rowTitle
+            case .body: return body
+            case .editorialTitle: return editorialTitle
+            case .editorialBody: return editorialBody
+            case .controlLabel: return controlLabel
+            case .meta: return meta
+            case .metric: return metric
+            case .badge: return badge
+            case .hudTimePrimary: return hudTimePrimary
+            case .hudTimeSecondary: return hudTimeSecondary
+            case .technicalCode: return technicalCode
+            }
+        }
         switch style {
         case .pageTitle:
-            pageTitle
+            return .system(size: max(14, 22 * clampedScale), weight: .bold, design: .default)
         case .sectionTitle:
-            sectionTitle
+            return .system(size: max(11, 15 * clampedScale), weight: .semibold, design: .default)
         case .cardTitle:
-            cardTitle
+            return .system(size: max(10.5, 13.5 * clampedScale), weight: .semibold, design: .default).leading(.tight)
         case .rowTitle:
-            rowTitle
+            return .system(size: max(10, 13 * clampedScale), weight: .medium, design: .default)
         case .body:
-            body
+            return .system(size: max(10, 13 * clampedScale), weight: .regular, design: .default)
         case .editorialTitle:
-            editorialTitle
+            return .system(size: max(16, 24 * clampedScale), weight: .bold, design: .serif)
         case .editorialBody:
-            editorialBody
+            return .system(size: max(11, 15 * clampedScale), weight: .regular, design: .serif)
         case .controlLabel:
-            controlLabel
+            return .system(size: max(9.5, 12 * clampedScale), weight: .medium, design: .default)
         case .meta:
-            meta
+            return .system(size: max(9.5, 11 * clampedScale), weight: .regular, design: .default)
         case .metric:
-            metric
+            return .system(size: max(9.5, 11 * clampedScale), weight: .medium, design: .default).monospacedDigit()
         case .badge:
-            badge
+            return .system(size: max(9, 10.5 * clampedScale), weight: .semibold, design: .rounded).monospacedDigit()
         case .hudTimePrimary:
-            hudTimePrimary
+            return .system(size: max(9.5, 11.5 * clampedScale), weight: .semibold, design: .rounded).monospacedDigit()
         case .hudTimeSecondary:
-            hudTimeSecondary
+            return .system(size: max(9, 10.5 * clampedScale), weight: .regular, design: .rounded).monospacedDigit()
         case .technicalCode:
-            technicalCode
+            return .system(size: max(9.5, 11 * clampedScale), weight: .regular, design: .monospaced)
         }
     }
 
@@ -104,18 +123,30 @@ public enum BiliTypography {
     }
 }
 
+private struct BiliFontScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1.0
+}
+
+public extension EnvironmentValues {
+    var biliFontScale: CGFloat {
+        get { self[BiliFontScaleKey.self] }
+        set { self[BiliFontScaleKey.self] = newValue }
+    }
+}
+
 private struct BiliFontModifier: ViewModifier {
     let style: BiliTextStyle
+    @Environment(\.biliFontScale) private var fontScale
 
     func body(content: Content) -> some View {
-        let spacing = BiliTypography.lineSpacing(for: style)
+        let spacing = BiliTypography.lineSpacing(for: style) * max(0.75, min(1.5, fontScale))
         if spacing > 0 {
             content
-                .font(BiliTypography.font(for: style))
+                .font(BiliTypography.font(for: style, scale: fontScale))
                 .lineSpacing(spacing)
         } else {
             content
-                .font(BiliTypography.font(for: style))
+                .font(BiliTypography.font(for: style, scale: fontScale))
         }
     }
 }
@@ -124,5 +155,10 @@ public extension View {
     /// Applies a BiliMac semantic Apple Typography style along with its calibrated line spacing.
     func biliFont(_ style: BiliTextStyle) -> some View {
         modifier(BiliFontModifier(style: style))
+    }
+
+    /// Sets the global UI typography scale multiplier (e.g. 0.8 ... 1.3).
+    func biliFontScale(_ scale: CGFloat) -> some View {
+        environment(\.biliFontScale, max(0.75, min(1.5, scale)))
     }
 }

@@ -8,13 +8,27 @@ public protocol CredentialStoreProtocol: Sendable {
     func save(_ credentials: BiliCredentials, for role: AccountRole) async throws
     func delete(for role: AccountRole) async throws
     func allRoles() async throws -> [AccountRole]
+
+    func loadAccountPool() async throws -> [Int64: BiliCredentials]
+    func saveAccountToPool(_ credentials: BiliCredentials) async throws
+    func deleteAccountFromPool(mid: Int64) async throws
+}
+
+public extension CredentialStoreProtocol {
+    func loadAccountPool() async throws -> [Int64: BiliCredentials] { [:] }
+    func saveAccountToPool(_ credentials: BiliCredentials) async throws {}
+    func deleteAccountFromPool(mid: Int64) async throws {}
 }
 
 public actor InMemoryCredentialStore: CredentialStoreProtocol {
     private var storage: [AccountRole: BiliCredentials]
+    private var poolStorage: [Int64: BiliCredentials] = [:]
 
     public init(initial: [AccountRole: BiliCredentials] = [:]) {
         self.storage = initial
+        for (role, creds) in initial where role != .anonymous && creds.isLoggedIn {
+            poolStorage[creds.mid] = creds
+        }
     }
 
     public func load(for role: AccountRole) async throws -> BiliCredentials? {
@@ -32,6 +46,19 @@ public actor InMemoryCredentialStore: CredentialStoreProtocol {
     public func allRoles() async throws -> [AccountRole] {
         AccountRole.allCases.filter { storage[$0] != nil }
     }
+
+    public func loadAccountPool() async throws -> [Int64: BiliCredentials] {
+        poolStorage
+    }
+
+    public func saveAccountToPool(_ credentials: BiliCredentials) async throws {
+        guard credentials.isLoggedIn else { return }
+        poolStorage[credentials.mid] = credentials
+    }
+
+    public func deleteAccountFromPool(mid: Int64) async throws {
+        poolStorage.removeValue(forKey: mid)
+    }
 }
 
 /// Machine-bound AES-256-GCM encrypted file store in Application Support.
@@ -39,6 +66,7 @@ public actor InMemoryCredentialStore: CredentialStoreProtocol {
 /// while never persisting plaintext credentials.
 public actor EncryptedFileCredentialStore: CredentialStoreProtocol {
     public static let defaultService = "com.bilimac.credentials"
+    private static let poolKeyPrefix = "pool_"
 
     private let service: String
     private let fileURL: URL
@@ -77,6 +105,30 @@ public actor EncryptedFileCredentialStore: CredentialStoreProtocol {
     public func allRoles() async throws -> [AccountRole] {
         let store = try loadStoreIfNeeded()
         return AccountRole.allCases.filter { store[$0.rawValue] != nil }
+    }
+
+    public func loadAccountPool() async throws -> [Int64: BiliCredentials] {
+        let store = try loadStoreIfNeeded()
+        var pool: [Int64: BiliCredentials] = [:]
+        for (key, creds) in store where key.hasPrefix(Self.poolKeyPrefix) && creds.isLoggedIn {
+            pool[creds.mid] = creds
+        }
+        return pool
+    }
+
+    public func saveAccountToPool(_ credentials: BiliCredentials) async throws {
+        guard credentials.isLoggedIn else { return }
+        var store = (try? loadStoreIfNeeded()) ?? [:]
+        store["\(Self.poolKeyPrefix)\(credentials.mid)"] = credentials
+        try persistStore(store)
+        cache = store
+    }
+
+    public func deleteAccountFromPool(mid: Int64) async throws {
+        var store = (try? loadStoreIfNeeded()) ?? [:]
+        store.removeValue(forKey: "\(Self.poolKeyPrefix)\(mid)")
+        try persistStore(store)
+        cache = store
     }
 
     private func loadStoreIfNeeded() throws -> [String: BiliCredentials] {

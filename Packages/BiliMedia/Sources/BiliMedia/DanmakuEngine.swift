@@ -36,6 +36,7 @@ public struct DanmakuRenderConfig: Sendable, Equatable {
     public var isEnabled: Bool
     public var opacity: Double
     public var fontSizeScale: Double
+    public var lineHeight: Double
     public var speedMultiplier: Double
     public var displayAreaRatio: Double
     public var blockScroll: Bool
@@ -49,6 +50,7 @@ public struct DanmakuRenderConfig: Sendable, Equatable {
         isEnabled: Bool = true,
         opacity: Double = 0.85,
         fontSizeScale: Double = 1.0,
+        lineHeight: Double = 1.25,
         speedMultiplier: Double = 1.0,
         displayAreaRatio: Double = 0.75,
         blockScroll: Bool = false,
@@ -61,6 +63,7 @@ public struct DanmakuRenderConfig: Sendable, Equatable {
         self.isEnabled = isEnabled
         self.opacity = min(1.0, max(0.2, opacity))
         self.fontSizeScale = min(1.5, max(0.7, fontSizeScale))
+        self.lineHeight = min(2.0, max(1.0, lineHeight))
         self.speedMultiplier = min(1.6, max(0.6, speedMultiplier))
         self.displayAreaRatio = min(1.0, max(0.25, displayAreaRatio))
         self.blockScroll = blockScroll
@@ -264,7 +267,7 @@ public struct DanmakuTrackScheduler: Sendable {
         }
 
         let baseFontSize = 20.0 * config.fontSizeScale
-        let trackHeight = max(24.0, baseFontSize * 1.45)
+        let trackHeight = max(18.0, baseFontSize * config.lineHeight * 1.16)
         let viewportWidth = Double(viewportSize.width)
         let viewportHeight = Double(viewportSize.height)
         let usableHeight = max(trackHeight, viewportHeight * config.displayAreaRatio)

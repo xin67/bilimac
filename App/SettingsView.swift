@@ -384,6 +384,74 @@ struct SettingsView: View {
                         Text(name).tag(name)
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("主题强调色")
+                        Spacer()
+                        if !settings.customAccentHex.isEmpty {
+                            Text(settings.customAccentHex.uppercased())
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("跟随系统")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        ForEach(BiliAccentColorPreset.allPresets) { preset in
+                            let isSelected = settings.customAccentHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == preset.hex.lowercased()
+                            Button {
+                                settings.customAccentHex = preset.hex
+                            } label: {
+                                ZStack {
+                                    if preset.hex.isEmpty {
+                                        Circle()
+                                            .fill(
+                                                AngularGradient(
+                                                    colors: [.blue, .purple, .pink, .orange, .green, .blue],
+                                                    center: .center
+                                                )
+                                            )
+                                            .frame(width: 20, height: 20)
+                                    } else {
+                                        Circle()
+                                            .fill(preset.previewColor)
+                                            .frame(width: 20, height: 20)
+                                    }
+                                    if isSelected {
+                                        Circle()
+                                            .strokeBorder(Color.primary.opacity(0.85), lineWidth: 2)
+                                            .frame(width: 26, height: 26)
+                                    }
+                                }
+                                .frame(width: 26, height: 26)
+                            }
+                            .buttonStyle(.plain)
+                            .help(preset.name)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        ColorPicker(
+                            "自定义颜色",
+                            selection: Binding(
+                                get: { Color.biliAccent(fromHex: settings.customAccentHex) ?? BiliPalette.biliPink },
+                                set: { newColor in
+                                    if let hex = newColor.biliHexString {
+                                        settings.customAccentHex = hex
+                                    }
+                                }
+                            ),
+                            supportsOpacity: false
+                        )
+                        .labelsHidden()
+                        .help("自定义任意强调色")
+                    }
+                }
+                .padding(.vertical, 2)
             }
 
             Section("侧边栏未读角标") {
@@ -410,6 +478,7 @@ struct SettingsView: View {
 
             Section("桌面与主题增强") {
                 Toggle("纯黑 OLED 深色背景", isOn: $settings.pureBlackTheme)
+                Toggle("隐藏侧边栏文字标签（紧凑图标栏）", isOn: $settings.hideSidebarLabels)
                 Toggle("显示 macOS 菜单栏常驻图标", isOn: $settings.showMenuBarExtra)
                 Toggle("关闭窗口时最小化到菜单栏", isOn: $settings.minimizeToTray)
                 Toggle("动态图片支持 Live Photo 动图预览", isOn: $settings.previewLivePhoto)
@@ -954,7 +1023,15 @@ struct SettingsView: View {
             Section("动态流设置") {
                 Toggle("屏蔽带货与推广动态", isOn: $settings.blockCommercialDynamics)
                 Toggle("动态页顶部显示正在直播的关注 UP 主", isOn: $settings.dynamicShowLiveUps)
-                Toggle("动态流使用双列瀑布流排版", isOn: $settings.dynamicWaterfallLayout)
+                Picker("动态流排版方式", selection: $settings.dynamicLayoutMode) {
+                    ForEach(DynamicLayoutMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text("多列自适应瀑布流会根据窗口宽度在 1–3 列之间自动排版并复用视频/图文卡片；也可固定为双列或单列模式。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("发布动态后自动执行防吞可见性检测", isOn: $settings.dynamicAntiFraudEnabled)
                 HStack {
                     TextField("输入要屏蔽的动态关键词…", text: $newDynamicKeyword)
@@ -1102,8 +1179,61 @@ struct SettingsView: View {
                 Text("缓存管理")
             }
 
+            Section("离线下载目录") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder.fill")
+                            .foregroundStyle(Color.accentColor)
+                        Text(DownloadManager.shared.baseDirectory.path)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 4)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("选择目录…") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            panel.canCreateDirectories = true
+                            panel.allowsMultipleSelection = false
+                            panel.directoryURL = DownloadManager.shared.baseDirectory
+                            panel.prompt = "选择下载目录"
+                            if panel.runModal() == .OK, let url = panel.url {
+                                settings.customDownloadDir = url.path
+                                DownloadManager.shared.updateBaseDirectory(customPath: url.path)
+                            }
+                        }
+                        .controlSize(.small)
+
+                        Button("打开目录") {
+                            NSWorkspace.shared.open(DownloadManager.shared.baseDirectory)
+                        }
+                        .controlSize(.small)
+
+                        Button("复制路径") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(DownloadManager.shared.baseDirectory.path, forType: .string)
+                        }
+                        .controlSize(.small)
+
+                        if !settings.customDownloadDir.isEmpty {
+                            Button("重置默认") {
+                                settings.customDownloadDir = ""
+                                DownloadManager.shared.updateBaseDirectory(customPath: "")
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
             Section("缓存上限与其他功能") {
-                Stepper(value: $settings.maxCacheSizeMB, in: 128...4096, step: 128) {
+                Stepper(value: $settings.maxCacheSizeMB, in: 64...2048, step: 64) {
                     HStack {
                         Text("磁盘图片与网络缓存上限")
                         Spacer()

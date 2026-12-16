@@ -28,9 +28,6 @@ final class CommentsViewModel {
     var isSubmitting = false
     var likingCommentIDs: Set<Int64> = []
     var deletingCommentIDs: Set<Int64> = []
-    var translations: [Int64: CommentTranslationResult] = [:]
-    var translatingIDs: Set<Int64> = []
-    private let translateService = CommentTranslateService()
 
     var emotes: [ReplyEmoteItem] = ReplyEmoteItem.builtInDefaults
     var hasLoadedEmotes = false
@@ -246,21 +243,6 @@ final class CommentsViewModel {
         }
     }
 
-    func toggleTranslate(for comment: ReplyComment, toastCenter: BiliToastCenter?) async {
-        if translations[comment.rpid] != nil {
-            translations.removeValue(forKey: comment.rpid)
-            return
-        }
-        guard !translatingIDs.contains(comment.rpid) else { return }
-        translatingIDs.insert(comment.rpid)
-        defer { translatingIDs.remove(comment.rpid) }
-        do {
-            let result = try await translateService.translate(text: comment.message, targetLanguage: "zh-CN")
-            translations[comment.rpid] = result
-        } catch {
-            toastCenter?.show("翻译失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle")
-        }
-    }
 
     func syncRootAfterSubReplyChange(rootRpid: Int64, replyCountDelta: Int, addedPreview: ReplyComment? = nil) {
         guard let idx = comments.firstIndex(where: { $0.rpid == rootRpid }) else { return }
@@ -569,34 +551,6 @@ struct CommentsPanelView: View {
                     }
                 }
 
-                if let translated = viewModel.translations[comment.rpid] {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Label("译文（\(translated.detectedSourceLanguage) → \(translated.targetLanguage)）", systemImage: "character.book.closed")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(translated.translatedText, forType: .string)
-                                toastCenter?.show("已复制译文", systemImage: "doc.on.doc")
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.system(size: 11.5))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .help("复制译文")
-                        }
-                        Text(translated.translatedText)
-                            .font(.system(size: 14))
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                    }
-                    .padding(9)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous))
-                }
 
                 if !comment.pictures.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -642,20 +596,6 @@ struct CommentsPanelView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.primary.opacity(0.68))
 
-                    Button {
-                        Task { await viewModel.toggleTranslate(for: comment, toastCenter: toastCenter) }
-                    } label: {
-                        if viewModel.translatingIDs.contains(comment.rpid) {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Label(
-                                viewModel.translations[comment.rpid] == nil ? "翻译" : "收起译文",
-                                systemImage: "character.bubble"
-                            )
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(viewModel.translations[comment.rpid] == nil ? Color.primary.opacity(0.68) : Color.accentColor)
 
                     if currentUserMid > 0 && comment.mid == currentUserMid {
                         Button(role: .destructive) {
@@ -754,6 +694,7 @@ struct CommentsPanelView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
                 .frame(width: 150)
                 .onChange(of: viewModel.sortMode) { _, _ in
                     Task { await viewModel.refresh() }
@@ -968,9 +909,6 @@ private final class SubRepliesViewModel {
     var isSubmitting = false
     var likingIDs: Set<Int64> = []
     var deletingIDs: Set<Int64> = []
-    var translations: [Int64: CommentTranslationResult] = [:]
-    var translatingIDs: Set<Int64> = []
-    private let translateService = CommentTranslateService()
     let toastCenter = BiliToastCenter()
 
     var filteredReplies: [ReplyComment] {
@@ -1054,21 +992,6 @@ private final class SubRepliesViewModel {
         }
     }
 
-    func toggleTranslate(for comment: ReplyComment) async {
-        if translations[comment.rpid] != nil {
-            translations.removeValue(forKey: comment.rpid)
-            return
-        }
-        guard !translatingIDs.contains(comment.rpid) else { return }
-        translatingIDs.insert(comment.rpid)
-        defer { translatingIDs.remove(comment.rpid) }
-        do {
-            let result = try await translateService.translate(text: comment.message, targetLanguage: "zh-CN")
-            translations[comment.rpid] = result
-        } catch {
-            toastCenter.show("翻译失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle")
-        }
-    }
 
     func submitReply(onChanged: (Int, ReplyComment?) -> Void) async {
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1423,19 +1346,6 @@ private struct SubRepliesSheetView: View {
                 )
                 .textSelection(.enabled)
 
-                if let translated = viewModel.translations[comment.rpid] {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("译文（\(translated.detectedSourceLanguage) → \(translated.targetLanguage)）")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Text(translated.translatedText)
-                            .font(.callout)
-                            .textSelection(.enabled)
-                    }
-                    .padding(7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: BiliRadius.badge, style: .continuous))
-                }
 
                 if !comment.pictures.isEmpty {
                     HStack(spacing: 6) {
@@ -1468,20 +1378,6 @@ private struct SubRepliesSheetView: View {
                     .buttonStyle(.plain)
                     .disabled(viewModel.likingIDs.contains(comment.rpid))
 
-                    Button {
-                        Task { await viewModel.toggleTranslate(for: comment) }
-                    } label: {
-                        if viewModel.translatingIDs.contains(comment.rpid) {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Label(
-                                viewModel.translations[comment.rpid] == nil ? "翻译" : "收起译文",
-                                systemImage: "character.bubble"
-                            )
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(viewModel.translations[comment.rpid] == nil ? Color.secondary : Color.accentColor)
 
                     if !isRoot {
                         Button {

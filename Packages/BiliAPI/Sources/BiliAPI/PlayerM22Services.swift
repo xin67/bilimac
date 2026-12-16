@@ -42,6 +42,16 @@ public struct InteractiveEdgeOption: Identifiable, Hashable, Sendable {
     }
 }
 
+public struct InteractiveGraphMetadata: Sendable, Equatable {
+    public let graphVersion: Int64
+    public let currentNodeId: Int64
+
+    public init(graphVersion: Int64, currentNodeId: Int64 = 1) {
+        self.graphVersion = graphVersion
+        self.currentNodeId = currentNodeId > 0 ? currentNodeId : 1
+    }
+}
+
 public struct InteractiveEdgeInfo: Sendable, Equatable {
     public let title: String
     public let edgeId: Int64
@@ -221,6 +231,53 @@ public struct PlayerM22Service: Sendable {
             message: msg,
             link: payload.argueInfo?.argueLink ?? "",
             type: payload.argueInfo?.argueType ?? 0
+        )
+    }
+
+    /// 获取互动视频的 graph_version 与当前节点 ID（/x/player/wbi/v2 -> interaction）
+    public func fetchInteractiveGraphMetadata(
+        bvid: String,
+        cid: Int64
+    ) async throws -> InteractiveGraphMetadata? {
+        guard !bvid.isEmpty, cid > 0 else { return nil }
+        guard let url = URL(string: "\(BiliHost.api)/x/player/wbi/v2") else {
+            throw BiliAPIError.invalidURL
+        }
+        struct Payload: Decodable, Sendable {
+            struct HistoryNode: Decodable, Sendable {
+                let nodeId: Int64?
+
+                private enum CodingKeys: String, CodingKey {
+                    case nodeId = "node_id"
+                }
+            }
+            struct Interaction: Decodable, Sendable {
+                let graphVersion: Int64?
+                let historyNode: HistoryNode?
+
+                private enum CodingKeys: String, CodingKey {
+                    case graphVersion = "graph_version"
+                    case historyNode = "history_node"
+                }
+            }
+            let interaction: Interaction?
+        }
+        let payload: Payload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: [
+                SignedQueryItem(name: "bvid", value: bvid),
+                SignedQueryItem(name: "cid", value: String(cid)),
+            ],
+            role: .main,
+            signing: .wbi
+        )
+        guard let graphVersion = payload.interaction?.graphVersion, graphVersion > 0 else {
+            return nil
+        }
+        return InteractiveGraphMetadata(
+            graphVersion: graphVersion,
+            currentNodeId: payload.interaction?.historyNode?.nodeId ?? 1
         )
     }
 

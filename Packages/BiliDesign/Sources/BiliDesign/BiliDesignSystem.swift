@@ -77,6 +77,17 @@ public struct BiliIconTile: View {
     }
 }
 
+private struct BiliPureBlackThemeKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+public extension EnvironmentValues {
+    var biliPureBlackTheme: Bool {
+        get { self[BiliPureBlackThemeKey.self] }
+        set { self[BiliPureBlackThemeKey.self] = newValue }
+    }
+}
+
 /// Lightweight native content-layer card surface using system control background & hairline border.
 /// Avoids per-card offscreen shadow compositing and hover animations for smooth 60/120fps scrolling.
 private struct BiliCardSurfaceModifier: ViewModifier {
@@ -85,20 +96,30 @@ private struct BiliCardSurfaceModifier: ViewModifier {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.biliPureBlackTheme) private var pureBlackTheme
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let highContrast = colorSchemeContrast == .increased
-        let fillOpacity: Double = {
-            if colorScheme == .dark {
-                return isHovered ? 0.68 : 0.52
-            } else {
-                return isHovered ? 0.96 : 0.84
+        let isOLEDBlack = colorScheme == .dark && pureBlackTheme
+        let fillColor: Color = {
+            if isOLEDBlack {
+                return isHovered ? Color(white: 0.11) : Color(white: 0.06)
             }
+            let fillOpacity: Double
+            if colorScheme == .dark {
+                fillOpacity = isHovered ? 0.68 : 0.52
+            } else {
+                fillOpacity = isHovered ? 0.96 : 0.84
+            }
+            return Color(nsColor: .controlBackgroundColor).opacity(fillOpacity)
         }()
         let borderColor: Color = {
             if highContrast {
                 return BiliPalette.highContrastBorder
+            }
+            if isOLEDBlack {
+                return isHovered ? Color.white.opacity(0.22) : Color.white.opacity(0.11)
             }
             if colorScheme == .dark {
                 return isHovered ? Color.white.opacity(0.15) : Color.white.opacity(0.07)
@@ -107,10 +128,7 @@ private struct BiliCardSurfaceModifier: ViewModifier {
         }()
 
         content
-            .background(
-                Color(nsColor: .controlBackgroundColor).opacity(fillOpacity),
-                in: shape
-            )
+            .background(fillColor, in: shape)
             .overlay {
                 shape
                     .strokeBorder(borderColor, lineWidth: highContrast ? 1.0 : 0.65)
@@ -685,13 +703,54 @@ public struct BiliHeightReveal<Content: View>: View {
     }
 }
 
-/// Lightweight press button style without spring scale animation overhead.
-public struct BiliActionPressStyle: ButtonStyle {
-    public init() {}
+/// Curated Apple-harmonized accent color presets (inspired by PiliPlus theme_color_type).
+public struct BiliAccentColorPreset: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    /// Empty string means follow macOS system accent color.
+    public let hex: String
+    public let previewColor: Color
 
-    public func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.72 : 1.0)
+    public init(name: String, hex: String, previewColor: Color) {
+        self.id = hex.isEmpty ? "system" : hex.uppercased()
+        self.name = name
+        self.hex = hex
+        self.previewColor = previewColor
+    }
+
+    public static let allPresets: [BiliAccentColorPreset] = [
+        BiliAccentColorPreset(name: "系统默认", hex: "", previewColor: .accentColor),
+        BiliAccentColorPreset(name: "哔哩粉", hex: "#FB7299", previewColor: Color(red: 0.984, green: 0.447, blue: 0.600)),
+        BiliAccentColorPreset(name: "青翠绿", hex: "#5CB67B", previewColor: Color(red: 0.361, green: 0.714, blue: 0.482)),
+        BiliAccentColorPreset(name: "海蓝", hex: "#007AFF", previewColor: Color(red: 0.0, green: 0.478, blue: 1.0)),
+        BiliAccentColorPreset(name: "靛蓝", hex: "#5856D6", previewColor: Color(red: 0.345, green: 0.337, blue: 0.839)),
+        BiliAccentColorPreset(name: "紫罗兰", hex: "#AF52DE", previewColor: Color(red: 0.686, green: 0.322, blue: 0.871)),
+        BiliAccentColorPreset(name: "珊瑚橙", hex: "#FF9500", previewColor: Color(red: 1.0, green: 0.584, blue: 0.0)),
+        BiliAccentColorPreset(name: "绯红", hex: "#FF3B30", previewColor: Color(red: 1.0, green: 0.231, blue: 0.188)),
+        BiliAccentColorPreset(name: "青碧", hex: "#30B0C7", previewColor: Color(red: 0.188, green: 0.690, blue: 0.780)),
+    ]
+}
+
+public extension Color {
+    /// Parses a `#RRGGBB` hex string into a SwiftUI `Color`, returning `nil` for empty / `"system"`.
+    static func biliAccent(fromHex raw: String) -> Color? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.lowercased() != "system" else { return nil }
+        let hex = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        guard hex.count == 6, let value = UInt64(hex, radix: 16) else { return nil }
+        let r = Double((value >> 16) & 0xFF) / 255.0
+        let g = Double((value >> 8) & 0xFF) / 255.0
+        let b = Double(value & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
+    }
+
+    /// Converts a SwiftUI `Color` into an uppercase `#RRGGBB` string via sRGB `NSColor`.
+    var biliHexString: String? {
+        guard let rgb = NSColor(self).usingColorSpace(.sRGB) else { return nil }
+        let r = Int(round(max(0, min(1, rgb.redComponent)) * 255))
+        let g = Int(round(max(0, min(1, rgb.greenComponent)) * 255))
+        let b = Int(round(max(0, min(1, rgb.blueComponent)) * 255))
+        return String(format: "#%02X%02X%02X", r, g, b)
     }
 }
 
@@ -699,5 +758,121 @@ public extension View {
     /// Lightweight pass-through replacing heavy `keyframeAnimator` pop graphs.
     func biliActionPop(isActive: Bool) -> some View {
         self
+    }
+
+    /// Permanently hides AppKit `NSScrollView` vertical & horizontal scrollbars for the
+    /// enclosing `ScrollView`, even when macOS System Settings -> Appearance -> "Show scroll bars"
+    /// is set to "Always" or an external mouse is connected.
+    /// Apply directly to the content inside a `ScrollView` so nested or sibling scroll views
+    /// (such as comments panels) remain unaffected.
+    func biliHideEnclosingScrollbars() -> some View {
+        background(BiliHideEnclosingScrollbarsRepresentable())
+    }
+}
+
+private struct BiliHideEnclosingScrollbarsRepresentable: NSViewRepresentable {
+    func makeNSView(context: Context) -> BiliHideScrollbarsProbeNSView {
+        BiliHideScrollbarsProbeNSView()
+    }
+
+    func updateNSView(_ nsView: BiliHideScrollbarsProbeNSView, context: Context) {
+        nsView.hideEnclosingScrollbars()
+    }
+}
+
+@MainActor
+private final class BiliHideScrollbarsProbeNSView: NSView {
+    private weak var observedScrollView: NSScrollView?
+    private var verticalScrollerObservation: NSKeyValueObservation?
+    private var horizontalScrollerObservation: NSKeyValueObservation?
+    private var verticalScrollerHiddenObservation: NSKeyValueObservation?
+    private var horizontalScrollerHiddenObservation: NSKeyValueObservation?
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        hideEnclosingScrollbars()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        hideEnclosingScrollbars()
+    }
+
+    override func layout() {
+        super.layout()
+        hideEnclosingScrollbars()
+    }
+
+    func hideEnclosingScrollbars() {
+        guard let scrollView = findEnclosingScrollView() else { return }
+        applyHiddenState(to: scrollView)
+
+        guard observedScrollView !== scrollView else { return }
+        observedScrollView = scrollView
+        verticalScrollerObservation = scrollView.observe(\.hasVerticalScroller, options: [.new]) { [weak self] sv, _ in
+            Task { @MainActor [weak self, weak sv] in
+                guard let self, let sv else { return }
+                self.applyHiddenState(to: sv)
+            }
+        }
+        horizontalScrollerObservation = scrollView.observe(\.hasHorizontalScroller, options: [.new]) { [weak self] sv, _ in
+            Task { @MainActor [weak self, weak sv] in
+                guard let self, let sv else { return }
+                self.applyHiddenState(to: sv)
+            }
+        }
+        if let vScroller = scrollView.verticalScroller {
+            verticalScrollerHiddenObservation = vScroller.observe(\.isHidden, options: [.new]) { [weak self, weak scrollView] _, _ in
+                Task { @MainActor [weak self, weak scrollView] in
+                    guard let self, let scrollView else { return }
+                    self.applyHiddenState(to: scrollView)
+                }
+            }
+        }
+        if let hScroller = scrollView.horizontalScroller {
+            horizontalScrollerHiddenObservation = hScroller.observe(\.isHidden, options: [.new]) { [weak self, weak scrollView] _, _ in
+                Task { @MainActor [weak self, weak scrollView] in
+                    guard let self, let scrollView else { return }
+                    self.applyHiddenState(to: scrollView)
+                }
+            }
+        }
+    }
+
+    private func applyHiddenState(to scrollView: NSScrollView) {
+        if scrollView.scrollerStyle != .overlay {
+            scrollView.scrollerStyle = .overlay
+        }
+        if !scrollView.autohidesScrollers {
+            scrollView.autohidesScrollers = true
+        }
+        if scrollView.hasVerticalScroller {
+            scrollView.hasVerticalScroller = false
+        }
+        if scrollView.hasHorizontalScroller {
+            scrollView.hasHorizontalScroller = false
+        }
+        if let vScroller = scrollView.verticalScroller {
+            if !vScroller.isHidden { vScroller.isHidden = true }
+            if vScroller.alphaValue != 0 { vScroller.alphaValue = 0 }
+        }
+        if let hScroller = scrollView.horizontalScroller {
+            if !hScroller.isHidden { hScroller.isHidden = true }
+            if hScroller.alphaValue != 0 { hScroller.alphaValue = 0 }
+        }
+    }
+
+    private func findEnclosingScrollView() -> NSScrollView? {
+        if let direct = enclosingScrollView {
+            return direct
+        }
+        var cursor: NSView? = superview
+        while let view = cursor {
+            if let sv = view as? NSScrollView {
+                return sv
+            }
+            cursor = view.superview
+        }
+        return nil
     }
 }

@@ -526,6 +526,7 @@ struct MessagesScreen: View {
                     }
                 }
             }
+            .biliScrollEdgeEffect(.soft, for: .top)
             .frame(width: 260)
 
             Divider()
@@ -597,6 +598,7 @@ struct MessagesScreen: View {
                             }
                             .padding(BiliSpacing.md)
                         }
+                        .biliScrollEdgeEffect(.soft, for: .top)
                     }
 
                 }

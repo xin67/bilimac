@@ -139,6 +139,32 @@ enum BiliCacheManager {
         }
     }
 
+    /// 启动后在后台静默维护缓存：按 LRU+TTL 裁剪图片磁盘缓存，并清理超过 3 天的临时残留文件。
+    static func performStartupMaintenance(maxCacheSizeMB: Int) {
+        BiliImageCache.shared.updateDiskLimit(megabytes: maxCacheSizeMB)
+        BiliImageCache.shared.pruneDiskCacheInBackground(maxAgeDays: 3)
+
+        let tempDir = appTempDirectory()
+        let imageDirName = BiliImageCache.shared.diskCacheURL.lastPathComponent
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: tempDir.path),
+                  let items = try? fm.contentsOfDirectory(
+                    at: tempDir,
+                    includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                  ) else { return }
+            let cutoff = Date().addingTimeInterval(-3 * 86400)
+            for item in items where item.lastPathComponent != imageDirName {
+                if let values = try? item.resourceValues(forKeys: [.contentModificationDateKey]),
+                   let modDate = values.contentModificationDate,
+                   modDate < cutoff {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }
+    }
+
     private static func offlineDownloadsDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory

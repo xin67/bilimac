@@ -23,6 +23,7 @@ struct SpaceExtendedTabsSheetView: View {
     let uname: String
     let service: SpaceService
     let onSelectVideo: (VideoCardItem) -> Void
+    var onSelectPgc: ((PgcCardItem) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTab: SpaceExtendedSubTab = .opus
@@ -162,25 +163,39 @@ struct SpaceExtendedTabsSheetView: View {
             }
         case .publicBangumi:
             List(publicBangumis) { item in
-                HStack(spacing: 10) {
-                    BiliCachedImage(urlString: item.cover)
-                        .frame(width: 48, height: 64)
-                        .biliConcentricClip(fallbackRadius: 6)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.title).font(.subheadline.weight(.medium))
-                        if !item.progress.isEmpty {
-                            Text(item.progress).font(.caption).foregroundStyle(.secondary)
+                Button {
+                    onSelectPgc?(PgcCardItem(
+                        seasonId: item.seasonId,
+                        title: item.title,
+                        cover: item.cover,
+                        badge: item.badge,
+                        indexShow: item.progress
+                    ))
+                    dismiss()
+                } label: {
+                    HStack(spacing: 10) {
+                        BiliCachedImage(urlString: item.cover)
+                            .frame(width: 48, height: 64)
+                            .biliConcentricClip(fallbackRadius: 6)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            if !item.progress.isEmpty {
+                                Text(item.progress).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if !item.badge.isEmpty {
+                            Text(item.badge)
+                                .font(.caption2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(BiliPalette.biliPink.opacity(0.15), in: Capsule())
                         }
                     }
-                    Spacer()
-                    if !item.badge.isEmpty {
-                        Text(item.badge)
-                            .font(.caption2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(BiliPalette.biliPink.opacity(0.15), in: Capsule())
-                    }
                 }
+                .buttonStyle(.plain)
             }
         case .publicFavs:
             List(publicFavs) { folder in
@@ -284,6 +299,7 @@ struct EditProfileSheetView: View {
     @State var sign: String
     @State var sex: String = "保密"
     @State var birthday: String = "2000-01-01"
+    var onSaved: (() -> Void)? = nil
     @State private var isSaving = false
     @State private var feedback: String?
     @Environment(\.dismiss) private var dismiss
@@ -327,6 +343,7 @@ struct EditProfileSheetView: View {
         do {
             try await service.updateUserProfile(uname: uname, sign: sign, sex: sex, birthday: birthday)
             feedback = "资料已更新"
+            onSaved?()
             try? await Task.sleep(for: .milliseconds(500))
             dismiss()
         } catch {
@@ -526,16 +543,30 @@ struct SubscriptionAndExtraFavsSheetView: View {
 // MARK: - 3. 直播间进阶面板（表情包发送、屏蔽词/用户管理、弹幕颜色与气泡）
 
 struct LiveAdvancedToolsSheetView: View {
+    enum Tab: Hashable {
+        case emoticons
+        case shield
+    }
+
     let roomId: Int64
     let service: LiveService
+    var initialTab: Tab = .emoticons
     @Environment(\.dismiss) private var dismiss
 
+    @State private var selectedTab: Tab
     @State private var packages: [LiveEmoticonPackage] = []
     @State private var selectedPkgId: Int?
     @State private var roomConfig = LiveUserRoomConfig()
     @State private var newKeyword = ""
     @State private var statusText: String?
     @State private var isLoading = false
+
+    init(roomId: Int64, service: LiveService, initialTab: Tab = .emoticons) {
+        self.roomId = roomId
+        self.service = service
+        self.initialTab = initialTab
+        _selectedTab = State(initialValue: initialTab)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -553,12 +584,14 @@ struct LiveAdvancedToolsSheetView: View {
 
             Divider()
 
-            TabView {
+            TabView(selection: $selectedTab) {
                 emoticonTab
                     .tabItem { Label("直播表情", systemImage: "face.smiling") }
+                    .tag(Tab.emoticons)
 
                 shieldTab
                     .tabItem { Label("屏蔽管理", systemImage: "hand.raised") }
+                    .tag(Tab.shield)
             }
             .padding(12)
         }
@@ -588,13 +621,9 @@ struct LiveAdvancedToolsSheetView: View {
                             Task { await sendEmote(emote) }
                         } label: {
                             VStack(spacing: 4) {
-                                if let url = URL(string: emote.url), !emote.url.isEmpty {
-                                    AsyncImage(url: url) { image in
-                                        image.resizable().scaledToFit()
-                                    } placeholder: {
-                                        Color.secondary.opacity(0.15)
-                                    }
-                                    .frame(width: 44, height: 44)
+                                if !emote.url.isEmpty {
+                                    BiliCachedImage(urlString: emote.url, contentMode: .fit, variant: .thumbnail)
+                                        .frame(width: 44, height: 44)
                                 }
                                 Text(emote.emoji)
                                     .font(.caption2)

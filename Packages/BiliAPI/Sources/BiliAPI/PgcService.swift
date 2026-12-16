@@ -406,8 +406,28 @@ public struct PgcService: Sendable {
             follow: payload.stat?.follow ?? 0
         )
 
+        let resolvedSeasonId = payload.seasonId ?? seasonId ?? 0
+        var resolvedIsFollowed = (payload.userStatus?.follow ?? 0) == 1
+        var resolvedFollowStatus = payload.userStatus?.followStatus ?? 2
+        var resolvedLastEpId = payload.userStatus?.progress?.lastEpId ?? 0
+        var resolvedLastTime = payload.userStatus?.progress?.lastTime ?? 0
+
+        // `/pgc/view/web/season` is cached and omits per-user follow/progress status;
+        // query `/pgc/view/web/season/user/status` (matching PiliPlus) for authoritative state.
+        if resolvedSeasonId > 0,
+           let userStatus = try? await fetchSeasonUserStatus(seasonId: resolvedSeasonId) {
+            resolvedIsFollowed = userStatus.isFollowed
+            if userStatus.followStatus > 0 {
+                resolvedFollowStatus = userStatus.followStatus
+            }
+            if userStatus.lastEpId > 0 {
+                resolvedLastEpId = userStatus.lastEpId
+                resolvedLastTime = userStatus.lastTime
+            }
+        }
+
         return PgcSeasonDetail(
-            seasonId: payload.seasonId ?? seasonId ?? 0,
+            seasonId: resolvedSeasonId,
             mediaId: payload.mediaId ?? 0,
             type: payload.type ?? 1,
             title: payload.title ?? "",
@@ -423,14 +443,54 @@ public struct PgcService: Sendable {
             ratingCount: payload.rating?.count ?? 0,
             areas: (payload.areas ?? []).compactMap(\.name),
             styles: payload.styles ?? [],
-            isFollowed: (payload.userStatus?.follow ?? 0) == 1,
-            followStatus: payload.userStatus?.followStatus ?? 2,
-            lastEpId: payload.userStatus?.progress?.lastEpId ?? 0,
-            lastTime: payload.userStatus?.progress?.lastTime ?? 0,
+            isFollowed: resolvedIsFollowed,
+            followStatus: resolvedFollowStatus,
+            lastEpId: resolvedLastEpId,
+            lastTime: resolvedLastTime,
             stat: stat,
             episodes: episodes,
             seasons: seasons,
             sections: sections
+        )
+    }
+
+    public struct PgcUserSeasonStatus: Sendable, Equatable {
+        public let isFollowed: Bool
+        public let followStatus: Int
+        public let lastEpId: Int64
+        public let lastTime: Int
+    }
+
+    public func fetchSeasonUserStatus(seasonId: Int64) async throws -> PgcUserSeasonStatus {
+        guard seasonId > 0 else {
+            throw BiliAPIError.apiError(code: -400, message: "无效的番剧 ID")
+        }
+        guard let url = URL(string: "\(BiliHost.api)/pgc/view/web/season/user/status") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        let (data, _) = try await client.sendRaw(
+            url: url,
+            method: .get,
+            queryItems: [SignedQueryItem(name: "season_id", value: String(seasonId))],
+            headers: ["Referer": "\(BiliHost.web)/bangumi/play/ss\(seasonId)"],
+            role: .main,
+            signing: .none
+        )
+
+        let envelope = try JSONDecoder().decode(
+            PgcEnvelope<PgcSeasonDetailPayload.UserStatus>.self,
+            from: data
+        )
+        guard envelope.code == 0, let status = envelope.result ?? envelope.data else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message ?? "获取追番状态失败")
+        }
+
+        return PgcUserSeasonStatus(
+            isFollowed: (status.follow ?? 0) == 1,
+            followStatus: status.followStatus ?? 2,
+            lastEpId: status.progress?.lastEpId ?? 0,
+            lastTime: status.progress?.lastTime ?? 0
         )
     }
 

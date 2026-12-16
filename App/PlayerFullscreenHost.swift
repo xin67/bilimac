@@ -43,65 +43,293 @@ private struct FullscreenPlayerRootView: View {
         .background(Color.black)
         .ignoresSafeArea(.all)
         .biliToastHost(center: viewModel.toastCenter)
+        .environment(\.colorScheme, .dark)
         .environment(fullscreenState)
-    }
-}
-
-private struct FullscreenLiveAVPlayerRepresentable: NSViewRepresentable {
-    let player: AVPlayer
-
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .floating
-        view.showsFullScreenToggleButton = false
-        view.player = player
-        return view
-    }
-
-    func updateNSView(_ nsView: AVPlayerView, context: Context) {
-        if nsView.player !== player {
-            nsView.player = player
-        }
-    }
-
-    static func dismantleNSView(_ nsView: AVPlayerView, coordinator: ()) {
-        nsView.player = nil
     }
 }
 
 /// Root SwiftUI view hosted inside the dedicated fullscreen `NSWindow` for live rooms.
 private struct FullscreenLivePlayerRootView: View {
-    let player: AVPlayer
+    let viewModel: LiveRoomDetailViewModel
     let fullscreenState: PlayerFullscreenState
 
+    @AppStorage("bilimac.pref.liveFullscreenSCScale") private var scScale: Double = 1.0
+    @AppStorage("bilimac.pref.liveFullscreenSCOpacity") private var scOpacity: Double = 0.9
+    @AppStorage("bilimac.pref.liveDanmakuEnabled") private var isLiveDanmakuEnabled: Bool = true
+    @AppStorage("bilimac.pref.liveDanmakuOpacity") private var liveDanmakuOpacity: Double = 0.9
+    @AppStorage("bilimac.pref.liveDanmakuFontScale") private var liveDanmakuFontScale: Double = 1.0
+    @AppStorage("bilimac.pref.liveDanmakuArea") private var liveDanmakuArea: Double = 0.75
+
+    @State private var isPointerActive = true
+    @State private var hideTask: Task<Void, Never>?
+
+    private var shouldShowControls: Bool {
+        isPointerActive || !viewModel.isPlaying
+    }
+
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            FullscreenLiveAVPlayerRepresentable(player: player)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black)
+        ZStack {
+            Color.black
+
+            LiveAVPlayerRepresentable(
+                player: viewModel.player,
+                videoGravity: viewModel.videoFitMode.videoGravity,
+                pipController: viewModel.pipController
+            )
+            .allowsHitTesting(false)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Color.clear
+                .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     fullscreenState.exitFullscreen()
                 }
+                .onTapGesture(count: 1) {
+                    viewModel.togglePlayPause()
+                    registerActivity()
+                }
 
-            Button {
-                fullscreenState.exitFullscreen()
-            } label: {
-                Label("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .biliGlass(.clear, in: Capsule(), dimming: 0.22)
+            PlayerMouseTrackingView(
+                onActivity: { registerActivity() },
+                onExit: { scheduleAutoHide(delay: 0.6) }
+            )
+
+            LiveOnScreenDanmakuOverlay(
+                controller: viewModel.screenDanmakuController,
+                isEnabled: isLiveDanmakuEnabled && !viewModel.isAudioOnlyMode,
+                opacity: liveDanmakuOpacity,
+                fontScale: liveDanmakuFontScale,
+                areaRatio: liveDanmakuArea,
+                topInset: shouldShowControls ? 58 : 16
+            )
+
+            if !viewModel.superChats.isEmpty {
+                LiveFullscreenSuperChatOverlay(
+                    superChats: viewModel.superChats,
+                    scale: scScale,
+                    opacity: scOpacity
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(.leading, 18)
+                .padding(.bottom, shouldShowControls ? 76 : 20)
             }
-            .buttonStyle(.plain)
-            .padding(16)
-            .help("退出全屏 (Esc / F)")
+        }
+        .overlay {
+            VStack(spacing: 0) {
+                if shouldShowControls {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(viewModel.isLive ? Color.green : Color.secondary)
+                                .frame(width: 7, height: 7)
+                            Text(viewModel.displayTitle)
+                                .biliFont(.controlLabel)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.white.opacity(0.95))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .biliGlass(.clear, in: Capsule())
+
+                        Spacer(minLength: 8)
+
+                        Button {
+                            fullscreenState.exitFullscreen()
+                        } label: {
+                            Label("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .contentShape(Capsule())
+                                .biliGlass(.clear, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("退出全屏 (Esc / F)")
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 16)
+                    .padding(.bottom, 20)
+                    .background(
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.5), Color.clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .allowsHitTesting(false)
+                    )
+                    .transition(.opacity)
+                }
+
+                Spacer(minLength: 0)
+
+                if shouldShowControls {
+                    HStack(spacing: 12) {
+                        Button {
+                            registerActivity()
+                            viewModel.togglePlayPause()
+                        } label: {
+                            Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            registerActivity()
+                            viewModel.triggerReloadStream()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .frame(width: 28, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        HStack(spacing: 4) {
+                            Button {
+                                registerActivity()
+                                viewModel.toggleMute()
+                            } label: {
+                                Image(systemName: viewModel.isMuted || viewModel.volume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Slider(
+                                value: Binding(
+                                    get: { Double(viewModel.isMuted ? 0 : viewModel.volume) },
+                                    set: {
+                                        registerActivity()
+                                        viewModel.setVolume(Float($0))
+                                    }
+                                ),
+                                in: 0...1
+                            )
+                            .controlSize(.mini)
+                            .frame(width: 72)
+                            .tint(.white)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        Button {
+                            registerActivity()
+                            isLiveDanmakuEnabled.toggle()
+                        } label: {
+                            Image(systemName: isLiveDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(isLiveDanmakuEnabled ? Color.accentColor : .white.opacity(0.72))
+                                .frame(width: 28, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Menu {
+                            ForEach(LiveVideoFitMode.allCases) { mode in
+                                Button {
+                                    viewModel.setVideoFitMode(mode)
+                                } label: {
+                                    if mode == viewModel.videoFitMode {
+                                        Label(mode.rawValue, systemImage: "checkmark")
+                                    } else {
+                                        Text(mode.rawValue)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text(viewModel.videoFitMode.rawValue)
+                                .biliFont(.controlLabel)
+                                .foregroundStyle(.white.opacity(0.94))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .contentShape(Capsule())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .tint(.white)
+                        .fixedSize()
+
+                        if let options = viewModel.streamInfo?.qualityOptions, !options.isEmpty {
+                            Menu {
+                                ForEach(options) { option in
+                                    Button {
+                                        viewModel.selectQuality(option.qn)
+                                    } label: {
+                                        if option.qn == viewModel.selectedQn {
+                                            Label(option.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(option.label)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text(viewModel.activeQualityLabel)
+                                    .biliFont(.controlLabel)
+                                    .foregroundStyle(.white.opacity(0.96))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .contentShape(Capsule())
+                            }
+                            .menuStyle(.borderlessButton)
+                            .tint(.white)
+                            .fixedSize()
+                        }
+
+                        Button {
+                            fullscreenState.exitFullscreen()
+                        } label: {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.95))
+                                .frame(width: 28, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .biliGlass(.clear, in: RoundedRectangle(cornerRadius: BiliRadius.panel, style: .continuous))
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 16)
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: shouldShowControls)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
         .ignoresSafeArea(.all)
+        .biliToastHost(center: viewModel.toastCenter)
         .environment(\.colorScheme, .dark)
         .environment(fullscreenState)
+        .onAppear {
+            registerActivity()
+        }
+        .onDisappear {
+            hideTask?.cancel()
+        }
+    }
+
+    private func registerActivity() {
+        if !isPointerActive { isPointerActive = true }
+        scheduleAutoHide(delay: 2.8)
+    }
+
+    private func scheduleAutoHide(delay: TimeInterval) {
+        hideTask?.cancel()
+        guard viewModel.isPlaying else { return }
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            isPointerActive = false
+        }
     }
 }
 
@@ -116,6 +344,7 @@ final class PlayerFullscreenState {
     /// Liquid Glass shaders and 60fps danmaku Canvas redraws during the Space zoom.
     fileprivate(set) var isTransitioning: Bool = false
     fileprivate weak var activeViewModel: VideoDetailViewModel?
+    fileprivate weak var activeLiveViewModel: LiveRoomDetailViewModel?
     fileprivate weak var activeLivePlayer: AVPlayer?
 
     func isActive(for viewModel: VideoDetailViewModel) -> Bool {
@@ -138,13 +367,13 @@ final class PlayerFullscreenState {
         )
     }
 
-    func enterLiveFullscreen(for player: AVPlayer, inAppOnly: Bool = false) {
+    func enterLiveFullscreen(for viewModel: LiveRoomDetailViewModel, inAppOnly: Bool = false) {
         guard !isTransitioning else { return }
-        if isActive(for: player) && isInAppOnly == inAppOnly {
+        if isActive(for: viewModel.player) && isInAppOnly == inAppOnly {
             return
         }
         PlayerFullscreenWindowController.shared.presentLive(
-            player: player,
+            viewModel: viewModel,
             state: self,
             inAppOnly: inAppOnly
         )
@@ -172,12 +401,12 @@ final class PlayerFullscreenState {
         }
     }
 
-    func toggleLiveFullscreen(for player: AVPlayer, inAppOnly: Bool = false) {
+    func toggleLiveFullscreen(for viewModel: LiveRoomDetailViewModel, inAppOnly: Bool = false) {
         guard !isTransitioning else { return }
-        if isActive(for: player) {
+        if isActive(for: viewModel.player) {
             if inAppOnly != isInAppOnly {
                 PlayerFullscreenWindowController.shared.switchLiveMode(
-                    player: player,
+                    viewModel: viewModel,
                     state: self,
                     inAppOnly: inAppOnly
                 )
@@ -185,7 +414,7 @@ final class PlayerFullscreenState {
                 exitFullscreen()
             }
         } else {
-            enterLiveFullscreen(for: player, inAppOnly: inAppOnly)
+            enterLiveFullscreen(for: viewModel, inAppOnly: inAppOnly)
         }
     }
 }
@@ -200,6 +429,7 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
     private weak var hostWindow: NSWindow?
     private weak var activeState: PlayerFullscreenState?
     private weak var activeViewModel: VideoDetailViewModel?
+    private weak var activeLiveViewModel: LiveRoomDetailViewModel?
     private weak var activeLivePlayer: AVPlayer?
     private var keyMonitor: Any?
     private var transitionSafetyTask: Task<Void, Never>?
@@ -214,7 +444,7 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
     func present(viewModel: VideoDetailViewModel, state: PlayerFullscreenState, inAppOnly: Bool) {
         presentContent(
             viewModel: viewModel,
-            livePlayer: nil,
+            liveViewModel: nil,
             state: state,
             inAppOnly: inAppOnly
         ) {
@@ -222,20 +452,20 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func presentLive(player: AVPlayer, state: PlayerFullscreenState, inAppOnly: Bool) {
+    func presentLive(viewModel: LiveRoomDetailViewModel, state: PlayerFullscreenState, inAppOnly: Bool) {
         presentContent(
             viewModel: nil,
-            livePlayer: player,
+            liveViewModel: viewModel,
             state: state,
             inAppOnly: inAppOnly
         ) {
-            AnyView(FullscreenLivePlayerRootView(player: player, fullscreenState: state))
+            AnyView(FullscreenLivePlayerRootView(viewModel: viewModel, fullscreenState: state))
         }
     }
 
     private func presentContent(
         viewModel: VideoDetailViewModel?,
-        livePlayer: AVPlayer?,
+        liveViewModel: LiveRoomDetailViewModel?,
         state: PlayerFullscreenState,
         inAppOnly: Bool,
         rootViewBuilder: () -> AnyView
@@ -251,7 +481,8 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
 
         activeState = state
         activeViewModel = viewModel
-        activeLivePlayer = livePlayer
+        activeLiveViewModel = liveViewModel
+        activeLivePlayer = liveViewModel?.player
         isBorderlessMode = inAppOnly
         pendingModeSwitchInAppOnly = nil
 
@@ -260,7 +491,8 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
         t.disablesAnimations = true
         withTransaction(t) {
             state.activeViewModel = viewModel
-            state.activeLivePlayer = livePlayer
+            state.activeLiveViewModel = liveViewModel
+            state.activeLivePlayer = liveViewModel?.player
             state.isInAppOnly = inAppOnly
             state.isTransitioning = !inAppOnly
             state.isPlayerFullscreen = true
@@ -298,12 +530,14 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
             )
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
             window.collectionBehavior = [.fullScreenPrimary, .managed]
             window.standardWindowButton(.closeButton)?.isHidden = true
             window.standardWindowButton(.miniaturizeButton)?.isHidden = true
             window.standardWindowButton(.zoomButton)?.isHidden = true
         }
 
+        window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = .black
         window.isOpaque = true
         window.isReleasedWhenClosed = false
@@ -313,6 +547,7 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
         }
 
         let hostingView = NSHostingView(rootView: rootViewBuilder())
+        hostingView.safeAreaRegions = []
         hostingView.frame = window.contentView?.bounds ?? screenFrame
         hostingView.autoresizingMask = [.width, .height]
         window.contentView = hostingView
@@ -342,10 +577,10 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func switchLiveMode(player: AVPlayer, state: PlayerFullscreenState, inAppOnly: Bool) {
+    func switchLiveMode(viewModel: LiveRoomDetailViewModel, state: PlayerFullscreenState, inAppOnly: Bool) {
         if isBorderlessMode {
             cleanupImmediately(restoreHostFocus: false)
-            presentLive(player: player, state: state, inAppOnly: inAppOnly)
+            presentLive(viewModel: viewModel, state: state, inAppOnly: inAppOnly)
         } else {
             pendingModeSwitchInAppOnly = inAppOnly
             dismiss()
@@ -381,14 +616,93 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - NSWindowDelegate
 
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = []
+    ) -> NSApplication.PresentationOptions {
+        [.fullScreen, .autoHideDock, .autoHideMenuBar]
+    }
+
     func windowWillEnterFullScreen(_ notification: Notification) {
         activeState?.isTransitioning = true
+        if let window = notification.object as? NSWindow {
+            suppressFullscreenTitlebarChrome(for: window)
+        }
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
         transitionSafetyTask?.cancel()
         transitionSafetyTask = nil
         activeState?.isTransitioning = false
+        activeViewModel?.mpvEngine.requestRedraw()
+        if let window = notification.object as? NSWindow {
+            suppressFullscreenTitlebarChrome(for: window)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak window] in
+                guard let self, let window, window === self.fullscreenWindow else { return }
+                self.suppressFullscreenTitlebarChrome(for: window)
+                self.activeViewModel?.mpvEngine.requestRedraw()
+            }
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        if let window = notification.object as? NSWindow,
+           window === fullscreenWindow,
+           window.styleMask.contains(.fullScreen) {
+            suppressFullscreenTitlebarChrome(for: window)
+        }
+    }
+
+    /// Hides macOS's auxiliary fullscreen titlebar reveal window (`NSToolbarFullScreenWindow`)
+    /// and titlebar container so moving the cursor to the top menu bar never drops down an empty
+    /// black/white strip over the fullscreen video.
+    private func suppressFullscreenTitlebarChrome(for window: NSWindow) {
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+
+        for buttonType: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(buttonType)?.isHidden = true
+        }
+
+        if let closeButton = window.standardWindowButton(.closeButton) {
+            if let titlebarView = closeButton.superview {
+                titlebarView.isHidden = true
+                titlebarView.alphaValue = 0
+                if let containerView = titlebarView.superview {
+                    containerView.isHidden = true
+                    containerView.alphaValue = 0
+                }
+            }
+            if let auxWindow = closeButton.window, auxWindow !== window {
+                hideAuxiliaryTitlebarWindow(auxWindow)
+            }
+        }
+
+        guard window.styleMask.contains(.fullScreen) else { return }
+        for candidate in NSApp.windows where candidate !== window && candidate.isOnActiveSpace {
+            let className = NSStringFromClass(type(of: candidate))
+            if className.contains("NSToolbarFullScreenWindow"),
+               candidate.screen == window.screen {
+                hideAuxiliaryTitlebarWindow(candidate)
+            }
+        }
+    }
+
+    private func hideAuxiliaryTitlebarWindow(_ auxWindow: NSWindow) {
+        auxWindow.backgroundColor = .clear
+        auxWindow.isOpaque = false
+        auxWindow.hasShadow = false
+        auxWindow.alphaValue = 0
+        auxWindow.ignoresMouseEvents = true
+        if let contentView = auxWindow.contentView {
+            contentView.isHidden = true
+            contentView.alphaValue = 0
+            for subview in contentView.subviews {
+                subview.isHidden = true
+                subview.alphaValue = 0
+            }
+        }
     }
 
     func windowWillExitFullScreen(_ notification: Notification) {
@@ -399,7 +713,7 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
     func windowDidExitFullScreen(_ notification: Notification) {
         let nextMode = pendingModeSwitchInAppOnly
         let savedVM = activeViewModel
-        let savedLive = activeLivePlayer
+        let savedLiveVM = activeLiveViewModel
         let savedState = activeState
         pendingModeSwitchInAppOnly = nil
 
@@ -408,8 +722,8 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
         if let nextMode, let savedState {
             if let savedVM {
                 present(viewModel: savedVM, state: savedState, inAppOnly: nextMode)
-            } else if let savedLive {
-                presentLive(player: savedLive, state: savedState, inAppOnly: nextMode)
+            } else if let savedLiveVM {
+                presentLive(viewModel: savedLiveVM, state: savedState, inAppOnly: nextMode)
             }
         }
     }
@@ -448,11 +762,13 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
                 state.isInAppOnly = false
                 state.isTransitioning = false
                 state.activeViewModel = nil
+                state.activeLiveViewModel = nil
                 state.activeLivePlayer = nil
             }
         }
 
         activeViewModel = nil
+        activeLiveViewModel = nil
         activeLivePlayer = nil
         activeState = nil
         isBorderlessMode = false
@@ -487,35 +803,29 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
                 return event
             }
 
-            if let live = self.activeLivePlayer {
+            if let liveVM = self.activeLiveViewModel {
                 switch event.keyCode {
                 case 53: // Esc
                     self.dismiss()
                     return nil
                 case 3: // F / Shift+F
                     if flags.contains(.shift), let state = self.activeState {
-                        self.switchLiveMode(player: live, state: state, inAppOnly: !self.isBorderlessMode)
+                        self.switchLiveMode(viewModel: liveVM, state: state, inAppOnly: !self.isBorderlessMode)
                     } else {
                         self.dismiss()
                     }
                     return nil
                 case 49: // Space
-                    if live.timeControlStatus == .playing {
-                        live.pause()
-                    } else {
-                        live.play()
-                    }
+                    liveVM.togglePlayPause()
                     return nil
                 case 126: // Up
-                    let next = min(1, live.volume + 0.05)
-                    live.volume = next
-                    if next > 0 { live.isMuted = false }
+                    liveVM.setVolume(liveVM.volume + 0.05)
                     return nil
                 case 125: // Down
-                    live.volume = max(0, live.volume - 0.05)
+                    liveVM.setVolume(liveVM.volume - 0.05)
                     return nil
                 case 46: // M
-                    live.isMuted.toggle()
+                    liveVM.toggleMute()
                     return nil
                 default:
                     return event
@@ -566,25 +876,6 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
-        }
-    }
-}
-
-/// Applies a 16:9 aspect ratio only when NOT in player fullscreen.
-struct PlayerAspectRatioModifier: ViewModifier {
-    let isFullscreen: Bool
-    var ratio: CGFloat = 16 / 9
-
-    func body(content: Content) -> some View {
-        if isFullscreen {
-            content
-        } else {
-            Color.black
-                .aspectRatio(ratio, contentMode: .fit)
-                .overlay {
-                    content
-                }
-                .clipped()
         }
     }
 }

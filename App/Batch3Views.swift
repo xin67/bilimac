@@ -9,7 +9,7 @@ import BiliDesign
 struct RichDynamicComposerSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let service: DynamicAdvancedService
-    let onPublished: () -> Void
+    let onPublished: (String?) -> Void
 
     @State private var text = ""
     @State private var uploadedPics: [UploadedBfsImage] = []
@@ -253,7 +253,7 @@ struct RichDynamicComposerSheetView: View {
             } else if attachMode == 2, !reserveTitle.isEmpty {
                 reserveId = try await service.createReserve(title: reserveTitle, livePlanStartTime: Int64(reserveDate.timeIntervalSince1970))
             }
-            _ = try await service.createRichDynamic(
+            let dynId = try await service.createRichDynamic(
                 text: text,
                 pics: uploadedPics,
                 topic: selectedTopic,
@@ -261,7 +261,7 @@ struct RichDynamicComposerSheetView: View {
                 reserveId: reserveId,
                 publishTimeUnix: enableScheduledPublish ? Int64(scheduledDate.timeIntervalSince1970) : nil
             )
-            onPublished()
+            onPublished(dynId)
             dismiss()
         } catch {
             statusMessage = "发布失败：\(error.localizedDescription)"
@@ -373,7 +373,7 @@ struct ArticleListSheetView: View {
             } else if let summary, !summary.articles.isEmpty {
                 List(summary.articles) { article in
                     Button {
-                        onSelectArticle(article.id)
+                        onSelectArticle(article.cvId)
                         dismiss()
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {

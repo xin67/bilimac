@@ -62,6 +62,7 @@ extension VideoCardItem: Codable {
 public enum DynamicFeedType: String, Sendable, CaseIterable, Identifiable {
     case all
     case video
+    case pgc
     case article
 
     public var id: String { rawValue }
@@ -71,7 +72,9 @@ public enum DynamicFeedType: String, Sendable, CaseIterable, Identifiable {
         case .all:
             return "全部"
         case .video:
-            return "视频"
+            return "投稿"
+        case .pgc:
+            return "番剧"
         case .article:
             return "专栏"
         }
@@ -108,6 +111,7 @@ public struct DynamicOrigItem: Sendable, Equatable, Hashable {
     public let emotes: [String: ReplyCommentEmote]
     public let video: VideoCardItem?
     public let images: [String]
+    public let livePhotoURLs: [String: String]
 
     public init(
         idStr: String,
@@ -116,7 +120,8 @@ public struct DynamicOrigItem: Sendable, Equatable, Hashable {
         text: String,
         emotes: [String: ReplyCommentEmote] = [:],
         video: VideoCardItem? = nil,
-        images: [String] = []
+        images: [String] = [],
+        livePhotoURLs: [String: String] = [:]
     ) {
         self.idStr = idStr
         self.type = type
@@ -125,6 +130,12 @@ public struct DynamicOrigItem: Sendable, Equatable, Hashable {
         self.emotes = emotes
         self.video = video
         self.images = images.map(BiliURLNormalizer.normalizeImageURL)
+        self.livePhotoURLs = Dictionary(uniqueKeysWithValues: livePhotoURLs.compactMap { key, val in
+            let normKey = BiliURLNormalizer.normalizeImageURL(key)
+            let normVal = BiliURLNormalizer.normalizeImageURL(val)
+            guard !normKey.isEmpty, !normVal.isEmpty else { return nil }
+            return (normKey, normVal)
+        })
     }
 }
 
@@ -135,16 +146,38 @@ public struct DynamicFeedItem: Sendable, Equatable, Hashable, Identifiable {
     public let type: String
     public let author: DynamicAuthor
     public let text: String
+    public let opusTitle: String
+    public let opusJumpURL: String
+    public let articleCvId: Int64
+    public let hasFullOpus: Bool
+    public let topicName: String
     public let emotes: [String: ReplyCommentEmote]
     public let video: VideoCardItem?
+    public let liveRoom: LiveRoomCard?
     public let images: [String]
+    public let livePhotoURLs: [String: String]
     public let commentIdStr: String
     public let commentType: Int
+    public let forwardCount: Int64
+    public let commentCount: Int64
+    public let likeCount: Int64
+    public let isLiked: Bool
     public let orig: DynamicOrigItem?
+
+    public var isArticleOpus: Bool {
+        type == "DYNAMIC_TYPE_ARTICLE"
+            || articleCvId > 0
+            || !opusTitle.isEmpty
+            || author.pubAction.contains("文章")
+            || hasFullOpus
+    }
 
     public var commentOid: Int64 {
         if let parsed = Int64(commentIdStr), parsed > 0 {
             return parsed
+        }
+        if articleCvId > 0 {
+            return articleCvId
         }
         if let videoAid = video?.aid, videoAid > 0 {
             return videoAid
@@ -152,27 +185,80 @@ public struct DynamicFeedItem: Sendable, Equatable, Hashable, Identifiable {
         return Int64(idStr) ?? 0
     }
 
+    public func toArticleCardItem() -> ArticleCardItem {
+        let resolvedTitle: String
+        if !opusTitle.isEmpty {
+            resolvedTitle = opusTitle
+        } else {
+            let firstLine = text
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty }) ?? ""
+            resolvedTitle = firstLine.isEmpty ? "\(author.name) 的专栏文章" : String(firstLine.prefix(60))
+        }
+        return ArticleCardItem(
+            cvId: articleCvId,
+            opusId: idStr,
+            title: resolvedTitle,
+            summary: text,
+            authorName: author.name,
+            authorMid: author.mid,
+            authorFace: author.face,
+            cover: images.first ?? "",
+            pubTimeText: author.pubTime,
+            commentId: commentOid,
+            commentType: commentType
+        )
+    }
+
     public init(
         idStr: String,
         type: String,
         author: DynamicAuthor,
         text: String,
+        opusTitle: String = "",
+        opusJumpURL: String = "",
+        articleCvId: Int64 = 0,
+        hasFullOpus: Bool = false,
+        topicName: String = "",
         emotes: [String: ReplyCommentEmote] = [:],
         video: VideoCardItem? = nil,
+        liveRoom: LiveRoomCard? = nil,
         images: [String] = [],
+        livePhotoURLs: [String: String] = [:],
         commentIdStr: String = "",
         commentType: Int = 17,
+        forwardCount: Int64 = 0,
+        commentCount: Int64 = 0,
+        likeCount: Int64 = 0,
+        isLiked: Bool = false,
         orig: DynamicOrigItem? = nil
     ) {
         self.idStr = idStr
         self.type = type
         self.author = author
         self.text = text
+        self.opusTitle = opusTitle
+        self.opusJumpURL = opusJumpURL
+        self.articleCvId = articleCvId
+        self.hasFullOpus = hasFullOpus
+        self.topicName = topicName
         self.emotes = emotes
         self.video = video
+        self.liveRoom = liveRoom
         self.images = images.map(BiliURLNormalizer.normalizeImageURL)
+        self.livePhotoURLs = Dictionary(uniqueKeysWithValues: livePhotoURLs.compactMap { key, val in
+            let normKey = BiliURLNormalizer.normalizeImageURL(key)
+            let normVal = BiliURLNormalizer.normalizeImageURL(val)
+            guard !normKey.isEmpty, !normVal.isEmpty else { return nil }
+            return (normKey, normVal)
+        })
         self.commentIdStr = commentIdStr
         self.commentType = commentType > 0 ? commentType : 17
+        self.forwardCount = max(0, forwardCount)
+        self.commentCount = max(0, commentCount)
+        self.likeCount = max(0, likeCount)
+        self.isLiked = isLiked
         self.orig = orig
     }
 }

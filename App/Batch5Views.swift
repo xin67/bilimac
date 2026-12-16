@@ -27,56 +27,17 @@ struct PgcTimelineView: View {
     ]
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: BiliSpacing.sm) {
-                Picker("时间表类型", selection: $timelineType) {
-                    ForEach(PgcTimelineType.allCases) { type in
-                        Text(type.displayName).tag(type)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 220)
-                .onChange(of: timelineType) { _, _ in
-                    Task { await load() }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(days) { day in
-                            let isSelected = selectedDay?.id == day.id
-                            Button {
-                                selectedDayID = day.id
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(day.isToday ? "今天" : day.weekdayLabel)
-                                        .fontWeight(isSelected ? .semibold : .regular)
-                                    Text(day.date)
-                                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                                }
-                                .biliFont(.controlLabel)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05),
-                                    in: Capsule()
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, BiliSpacing.md)
-            .padding(.vertical, BiliSpacing.sm)
-
-            Divider()
-
-            Group {
-                if isLoading && days.isEmpty {
+        Group {
+            if isLoading && days.isEmpty {
+                VStack(spacing: 0) {
+                    timelineHeaderBar
                     ProgressView("正在加载放送时间表…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let errorMessage, days.isEmpty {
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, days.isEmpty {
+                VStack(spacing: 0) {
+                    timelineHeaderBar
                     VStack(spacing: BiliSpacing.md) {
                         Text(errorMessage)
                             .biliFont(.meta)
@@ -85,37 +46,88 @@ struct PgcTimelineView: View {
                             .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let day = selectedDay, !day.episodes.isEmpty {
-                    ScrollView {
-                        LazyVGrid(columns: columns, spacing: BiliSpacing.md) {
-                            ForEach(day.episodes) { ep in
-                                NavigationLink(
-                                    value: PgcCardItem(
-                                        seasonId: ep.seasonId,
-                                        epId: ep.episodeId,
-                                        title: ep.title,
-                                        cover: ep.cover,
-                                        badge: ep.isFollowed ? "已追" : "",
-                                        indexShow: ep.pubIndex
-                                    )
-                                ) {
-                                    timelineEpisodeCard(ep)
-                                }
-                                .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let day = selectedDay, !day.episodes.isEmpty {
+                ScrollView {
+                    timelineHeaderBar
+                    LazyVGrid(columns: columns, spacing: BiliSpacing.md) {
+                        ForEach(day.episodes) { ep in
+                            NavigationLink(
+                                value: PgcCardItem(
+                                    seasonId: ep.seasonId,
+                                    epId: ep.episodeId,
+                                    title: ep.title,
+                                    cover: ep.cover,
+                                    badge: ep.isFollowed ? "已追" : "",
+                                    indexShow: ep.pubIndex
+                                )
+                            ) {
+                                timelineEpisodeCard(ep)
                             }
+                            .buttonStyle(.plain)
                         }
-                        .padding(BiliSpacing.md)
                     }
-                    .biliScrollEdgeEffect(.soft, for: .top)
-                } else {
+                    .padding(BiliSpacing.md)
+                }
+                .biliScrollEdgeEffect(.soft, for: .top)
+            } else {
+                VStack(spacing: 0) {
+                    timelineHeaderBar
                     ContentUnavailableView("当日暂无更新剧集", systemImage: "calendar.badge.clock")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task {
             await load()
         }
+    }
+
+    private var timelineHeaderBar: some View {
+        HStack(spacing: BiliSpacing.sm) {
+            Picker("时间表类型", selection: $timelineType) {
+                ForEach(PgcTimelineType.allCases) { type in
+                    Text(type.displayName).tag(type)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 220)
+            .onChange(of: timelineType) { _, _ in
+                Task { await load() }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(days) { day in
+                        let isSelected = selectedDay?.id == day.id
+                        Button {
+                            selectedDayID = day.id
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(day.isToday ? "今天" : day.weekdayLabel)
+                                    .fontWeight(isSelected ? .semibold : .regular)
+                                Text(day.date)
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            }
+                            .biliFont(.controlLabel)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, BiliSpacing.md)
+        .padding(.top, BiliSpacing.sm)
+        .padding(.bottom, BiliSpacing.xs)
     }
 
     private func timelineEpisodeCard(_ ep: PgcTimelineEpisode) -> some View {
@@ -187,19 +199,26 @@ struct LiveExtrasSheetView: View {
     let anchorUid: Int64
     let client: BiliClient
 
-    private enum Tab: String, CaseIterable, Identifiable {
+    enum Tab: String, CaseIterable, Identifiable {
         case rank = "高能榜 / 贡献榜"
         case medals = "粉丝勋章佩戴"
         var id: String { rawValue }
     }
 
-    @State private var selectedTab: Tab = .rank
+    @State private var selectedTab: Tab
     @State private var rankKind: LiveContributionRankKind = .onlineRank
     @State private var rankCount = 0
     @State private var rankMembers: [LiveContributionRankMember] = []
     @State private var medals: [LiveFansMedalItem] = []
     @State private var isLoading = false
     @State private var statusMessage: String?
+
+    init(roomId: Int64, anchorUid: Int64, client: BiliClient, initialTab: Tab = .rank) {
+        self.roomId = roomId
+        self.anchorUid = anchorUid
+        self.client = client
+        _selectedTab = State(initialValue: initialTab)
+    }
 
     var body: some View {
         VStack(spacing: 0) {

@@ -5,7 +5,7 @@ import BiliDesign
 import BiliMedia
 
 /// AppKit NSTrackingArea monitor to track mouse enter/move/exit reliably without SwiftUI hover oscillation.
-private struct PlayerMouseTrackingView: NSViewRepresentable {
+struct PlayerMouseTrackingView: NSViewRepresentable {
     let onActivity: () -> Void
     let onExit: () -> Void
 
@@ -356,30 +356,76 @@ struct LiquidGlassPlayerOverlay: View {
     }
 
     var body: some View {
-        ZStack {
-            // Click-to-play/pause & double-click fullscreen layer
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    if let onToggleFullscreen {
-                        onToggleFullscreen()
-                    } else {
-                        NSApp.keyWindow?.toggleFullScreen(nil)
+        GeometryReader { stageGeo in
+            ZStack {
+                // Click-to-select-danmaku / play-pause & double-click fullscreen layer
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        viewModel.selectedDanmaku = nil
+                        if let onToggleFullscreen {
+                            onToggleFullscreen()
+                        } else {
+                            NSApp.keyWindow?.toggleFullScreen(nil)
+                        }
                     }
-                }
-                .onTapGesture(count: 1) {
-                    viewModel.togglePlayPause()
-                    registerPointerActivity()
+                    .onTapGesture(count: 1, coordinateSpace: .local) { location in
+                        handleSingleTap(at: location, in: stageGeo.size)
+                    }
+
+                // Full-frame non-intercepting AppKit mouse tracker (prevents SwiftUI hover flicker)
+                PlayerMouseTrackingView(
+                    onActivity: { registerPointerActivity() },
+                    onExit: { scheduleHide(delay: 0.45) }
+                )
+
+                // Floating Clear Glass action card for clicked live danmaku
+                if !isTransitioning, let selected = viewModel.selectedDanmaku {
+                    let cardWidth: CGFloat = 292
+                    let cardHeight: CGFloat = 104
+                    let clampedX = min(
+                        max(cardWidth * 0.5 + 12, selected.anchorPoint.x),
+                        max(cardWidth * 0.5 + 12, stageGeo.size.width - cardWidth * 0.5 - 12)
+                    )
+                    let preferBelowY = selected.anchorPoint.y + cardHeight * 0.5 + 10
+                    let preferAboveY = selected.anchorPoint.y - cardHeight * 0.5 - 38
+                    let maxSafeY = max(cardHeight * 0.5 + 12, stageGeo.size.height - cardHeight * 0.5 - 88)
+                    let clampedY = preferBelowY <= maxSafeY
+                        ? max(cardHeight * 0.5 + 12, preferBelowY)
+                        : max(cardHeight * 0.5 + 12, min(maxSafeY, preferAboveY))
+
+                    ClickableDanmakuPopoverView(
+                        cid: viewModel.selectedPage?.cid ?? viewModel.detail?.cid ?? viewModel.seedItem.cid,
+                        dmid: selected.entry.id,
+                        text: selected.entry.text,
+                        client: viewModel.client,
+                        onBlockKeyword: { kw in
+                            if !viewModel.settings.danmakuBlockedKeywords.contains(kw) {
+                                viewModel.settings.danmakuBlockedKeywords.append(kw)
+                            }
+                        },
+                        toastCenter: viewModel.toastCenter,
+                        onDismiss: {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                                viewModel.selectedDanmaku = nil
+                            }
+                        }
+                    )
+                    .biliGlass(.clear, in: RoundedRectangle(cornerRadius: BiliRadius.panel, style: .continuous), dimming: 0.65)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: BiliRadius.panel, style: .continuous)
+                            .strokeBorder(.white.opacity(0.18), lineWidth: 0.7)
+                            .allowsHitTesting(false)
+                    }
+                    .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+                    .environment(\.colorScheme, .dark)
+                    .position(x: clampedX, y: clampedY)
+                    .transition(.scale(scale: 0.94).combined(with: .opacity))
+                    .zIndex(30)
                 }
 
-            // Full-frame non-intercepting AppKit mouse tracker (prevents SwiftUI hover flicker)
-            PlayerMouseTrackingView(
-                onActivity: { registerPointerActivity() },
-                onExit: { scheduleHide(delay: 0.45) }
-            )
-
-            // Controls container: only mount Liquid Glass top/bottom bars when visible so
-            // normal playback & comments scrolling incur zero hidden glass compositing or 4Hz HUD redraws.
+                // Controls container: only mount Liquid Glass top/bottom bars when visible so
+                // normal playback & comments scrolling incur zero hidden glass compositing or 4Hz HUD redraws.
             if !isTransitioning {
                 VStack(spacing: 0) {
                     if shouldShowControls {
@@ -418,6 +464,7 @@ struct LiquidGlassPlayerOverlay: View {
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: shouldShowControls)
             }
+            }
         }
         .onChange(of: shouldShowControls) { _, visible in
             if isPlayerFullscreen && !visible {
@@ -432,8 +479,39 @@ struct LiquidGlassPlayerOverlay: View {
         .onDisappear {
             autoHideTask?.cancel()
             autoHideTask = nil
+            viewModel.selectedDanmaku = nil
             NSCursor.unhide()
         }
+    }
+
+    private func handleSingleTap(at location: CGPoint, in stageSize: CGSize) {
+        if viewModel.settings.danmakuClickable,
+           viewModel.effectiveDanmakuConfig.isEnabled,
+           let hit = viewModel.danmakuController.hitTest(at: location, in: stageSize) {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.16)) {
+                if viewModel.selectedDanmaku?.entry.id == hit.entry.id {
+                    viewModel.selectedDanmaku = nil
+                } else {
+                    viewModel.selectedDanmaku = SelectedDanmakuState(
+                        entry: hit.entry,
+                        anchorPoint: CGPoint(x: hit.frame.midX, y: hit.frame.maxY)
+                    )
+                }
+            }
+            registerPointerActivity()
+            return
+        }
+
+        if viewModel.selectedDanmaku != nil {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                viewModel.selectedDanmaku = nil
+            }
+            registerPointerActivity()
+            return
+        }
+
+        viewModel.togglePlayPause()
+        registerPointerActivity()
     }
 
     private func registerPointerActivity() {

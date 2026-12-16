@@ -21,6 +21,140 @@ enum VideoSidebarTab: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+struct SelectedDanmakuState: Equatable, Sendable {
+    let entry: DanmakuEntry
+    let anchorPoint: CGPoint
+}
+
+struct PgcSeasonPlaybackMemory: Codable, Sendable, Equatable {
+    var epId: Int64
+    var cid: Int64
+    var sectionIndex: Int?
+    var timeSeconds: Double
+    var updatedAt: TimeInterval
+}
+
+struct CidPlaybackMemory: Codable, Sendable, Equatable {
+    var timeSeconds: Double
+    var duration: Double
+    var updatedAt: TimeInterval
+}
+
+/// Lightweight local playback memory synced alongside Bilibili server heartbeats.
+/// Guarantees instant episode & timestamp restoration for PGC seasons, multi-P UGC videos,
+/// and offline/unauthenticated sessions.
+@MainActor
+final class PlaybackMemoryStore {
+    static let shared = PlaybackMemoryStore()
+
+    private let defaults = UserDefaults.standard
+    private let pgcKey = "bilimac.playbackMemory.pgcSeasons.v1"
+    private let cidKey = "bilimac.playbackMemory.cidProgress.v1"
+    private let ugcPageKey = "bilimac.playbackMemory.ugcPages.v1"
+    private let maxEntries = 200
+
+    private var pgcSeasons: [String: PgcSeasonPlaybackMemory] = [:]
+    private var cidProgress: [String: CidPlaybackMemory] = [:]
+    private var ugcPages: [String: Int64] = [:]
+
+    private init() {
+        if let data = defaults.data(forKey: pgcKey),
+           let decoded = try? JSONDecoder().decode([String: PgcSeasonPlaybackMemory].self, from: data) {
+            pgcSeasons = decoded
+        }
+        if let data = defaults.data(forKey: cidKey),
+           let decoded = try? JSONDecoder().decode([String: CidPlaybackMemory].self, from: data) {
+            cidProgress = decoded
+        }
+        if let data = defaults.data(forKey: ugcPageKey),
+           let decoded = try? JSONDecoder().decode([String: Int64].self, from: data) {
+            ugcPages = decoded
+        }
+    }
+
+    func pgcMemory(forSeasonId seasonId: Int64) -> PgcSeasonPlaybackMemory? {
+        guard seasonId > 0 else { return nil }
+        return pgcSeasons[String(seasonId)]
+    }
+
+    func savePgcEpisode(
+        seasonId: Int64,
+        epId: Int64,
+        cid: Int64,
+        sectionIndex: Int?,
+        timeSeconds: Double,
+        duration: Double
+    ) {
+        guard seasonId > 0, epId > 0 else { return }
+        let effectiveTime = normalizedResumeTime(timeSeconds: timeSeconds, duration: duration)
+        let now = Date().timeIntervalSince1970
+        pgcSeasons[String(seasonId)] = PgcSeasonPlaybackMemory(
+            epId: epId,
+            cid: cid,
+            sectionIndex: sectionIndex,
+            timeSeconds: effectiveTime,
+            updatedAt: now
+        )
+        if pgcSeasons.count > maxEntries {
+            let sortedKeys = pgcSeasons.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(maxEntries).map(\.key)
+            pgcSeasons = pgcSeasons.filter { sortedKeys.contains($0.key) }
+        }
+        if let data = try? JSONEncoder().encode(pgcSeasons) {
+            defaults.set(data, forKey: pgcKey)
+        }
+        if cid > 0 {
+            saveCidProgress(cid: cid, timeSeconds: timeSeconds, duration: duration)
+        }
+    }
+
+    func progress(forCid cid: Int64) -> CidPlaybackMemory? {
+        guard cid > 0 else { return nil }
+        return cidProgress[String(cid)]
+    }
+
+    func saveCidProgress(cid: Int64, timeSeconds: Double, duration: Double) {
+        guard cid > 0 else { return }
+        let effectiveTime = normalizedResumeTime(timeSeconds: timeSeconds, duration: duration)
+        let now = Date().timeIntervalSince1970
+        cidProgress[String(cid)] = CidPlaybackMemory(
+            timeSeconds: effectiveTime,
+            duration: max(0, duration),
+            updatedAt: now
+        )
+        if cidProgress.count > maxEntries {
+            let sortedKeys = cidProgress.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(maxEntries).map(\.key)
+            cidProgress = cidProgress.filter { sortedKeys.contains($0.key) }
+        }
+        if let data = try? JSONEncoder().encode(cidProgress) {
+            defaults.set(data, forKey: cidKey)
+        }
+    }
+
+    func lastCid(forBvid bvid: String) -> Int64? {
+        guard !bvid.isEmpty else { return nil }
+        return ugcPages[bvid]
+    }
+
+    func saveUgcPage(bvid: String, cid: Int64) {
+        guard !bvid.isEmpty, cid > 0 else { return }
+        ugcPages[bvid] = cid
+        if ugcPages.count > maxEntries, let firstKey = ugcPages.keys.first {
+            ugcPages.removeValue(forKey: firstKey)
+        }
+        if let data = try? JSONEncoder().encode(ugcPages) {
+            defaults.set(data, forKey: ugcPageKey)
+        }
+    }
+
+    private func normalizedResumeTime(timeSeconds: Double, duration: Double) -> Double {
+        guard timeSeconds >= 5 else { return 0 }
+        if duration > 15 && timeSeconds >= duration - 5 {
+            return 0
+        }
+        return timeSeconds
+    }
+}
+
 @MainActor
 @Observable
 final class VideoDetailViewModel {
@@ -74,6 +208,7 @@ final class VideoDetailViewModel {
     var sleepTimerEndDate: Date?
     var sleepTimerRemainingText: String?
     var loadedDanmakuSnapshot: [DanmakuEntry] = []
+    var selectedDanmaku: SelectedDanmakuState? = nil
 
     var resumedFromSeconds: Double?
     var isPresentingCoinSheet = false
@@ -92,6 +227,9 @@ final class VideoDetailViewModel {
     var onlineWatchingInfo: OnlineWatchingInfo? = nil
     var videoArgueInfo: VideoArgueInfo? = nil
     var interactiveEdgeInfo: InteractiveEdgeInfo? = nil
+    private var pendingInteractiveEdge: InteractiveEdgeInfo? = nil
+    private var interactiveGraphVersion: Int64 = 0
+    private var currentInteractiveEdgeId: Int64 = 0
     var danmakuMaskInfo: DanmakuMaskMetadata? = nil
     var favFolders: [FavFolderMembership] = []
     var isLoadingFavFolders = false
@@ -125,9 +263,14 @@ final class VideoDetailViewModel {
 
     var isLoadingDetail = false
     var isLoadingStream = false
+    var isSilentEngineSwitch = false
+    var pgcType: Int = 0
+    var activePgcSectionIndex: Int? = nil
     var errorMessage: String?
 
-    let isMPVAvailable: Bool
+    var isMPVAvailable: Bool {
+        MPVLibraryLoader.isAvailable
+    }
     private var playbackLoadTask: Task<Void, Never>?
     private var sponsorLoadTask: Task<Void, Never>?
     private var videoshotLoadTask: Task<Void, Never>?
@@ -150,6 +293,29 @@ final class VideoDetailViewModel {
 
     var activeEngine: any PlaybackEngine {
         selectedEngineKind == .mpv ? mpvEngine : avPlayerEngine
+    }
+
+    var stagePlaybackErrorMessage: String? {
+        if let errorMessage, !errorMessage.isEmpty {
+            return errorMessage
+        }
+        if !isLoadingStream {
+            if selectedEngineKind == .avplayer, case let .failed(reason) = avPlayerEngine.state {
+                return "播放失败：\(reason)"
+            }
+            if selectedEngineKind == .mpv, case let .failed(reason) = mpvEngine.state {
+                return "播放失败：\(reason)"
+            }
+        }
+        return nil
+    }
+
+    var fallbackNonHDRQualityOption: QualityOption? {
+        if selectedQuality >= 125,
+           let standardHigh = qualityOptions.first(where: { $0.qn <= 120 && $0.qn != selectedQuality }) {
+            return standardHigh
+        }
+        return qualityOptions.first(where: { $0.qn < selectedQuality })
     }
 
     var isCurrentlyPlaying: Bool {
@@ -263,7 +429,6 @@ final class VideoDetailViewModel {
         self.commentsViewModel = CommentsViewModel(replyService: ReplyService(client: client), settings: settings)
 
         let mpvAvailable = MPVLibraryLoader.isAvailable
-        self.isMPVAvailable = mpvAvailable
         self.selectedQuality = settings.defaultQuality
         self.selectedCodec = settings.preferredCodec
         self.selectedAudioQuality = settings.preferredAudioQuality
@@ -294,10 +459,6 @@ final class VideoDetailViewModel {
         activateNowPlaying()
         startSyncLoop()
 
-        if let notice = engineNotice {
-            toastCenter.show(notice, systemImage: "info.circle.fill")
-        }
-
         do {
             let fetched: VideoDetail
             if seedItem.bvid.isEmpty && seedItem.cid > 0 {
@@ -319,7 +480,7 @@ final class VideoDetailViewModel {
             }
             detail = fetched
             PlaybackQueueManager.shared.syncCurrent(bvid: fetched.bvid, aid: fetched.aid)
-            let initialPage = (seedItem.cid > 0 ? fetched.pages.first(where: { $0.cid == seedItem.cid }) : nil)
+            var initialPage = (seedItem.cid > 0 ? fetched.pages.first(where: { $0.cid == seedItem.cid }) : nil)
                 ?? fetched.pages.first
                 ?? VideoPage(
                     cid: seedItem.cid > 0 ? seedItem.cid : fetched.cid,
@@ -327,21 +488,41 @@ final class VideoDetailViewModel {
                     part: fetched.title,
                     duration: fetched.duration
                 )
-            selectedPage = initialPage
 
             var resumeSeconds: Double = 0
             if settings.autoResumePlayback {
-                if let progress = try? await videoService.fetchPlaybackProgress(
+                let serverProgress = try? await videoService.fetchPlaybackProgress(
                     bvid: fetched.bvid,
                     cid: initialPage.cid
-                ) {
-                    let matchesCurrentCid = progress.lastPlayCid == 0 || progress.lastPlayCid == initialPage.cid
-                    let maxValid = Double(max(0, initialPage.duration - 5))
-                    if matchesCurrentCid && progress.lastPlaySeconds >= 5 && (maxValid == 0 || progress.lastPlaySeconds < maxValid) {
-                        resumeSeconds = progress.lastPlaySeconds
-                        showResumeBanner(at: resumeSeconds)
+                )
+                if seedItem.cid == 0 && fetched.pages.count > 1 {
+                    let targetCid = (serverProgress?.lastPlayCid ?? 0) > 0
+                        ? (serverProgress?.lastPlayCid ?? 0)
+                        : (PlaybackMemoryStore.shared.lastCid(forBvid: fetched.bvid) ?? 0)
+                    if targetCid > 0, let matchedPage = fetched.pages.first(where: { $0.cid == targetCid }) {
+                        initialPage = matchedPage
                     }
                 }
+                selectedPage = initialPage
+
+                let maxValid = Double(max(0, initialPage.duration - 5))
+                if let progress = serverProgress {
+                    let matchesCurrentCid = progress.lastPlayCid == 0 || progress.lastPlayCid == initialPage.cid
+                    if matchesCurrentCid && progress.lastPlaySeconds >= 5 && (maxValid == 0 || progress.lastPlaySeconds < maxValid) {
+                        resumeSeconds = progress.lastPlaySeconds
+                    }
+                }
+                if resumeSeconds < 5,
+                   let local = PlaybackMemoryStore.shared.progress(forCid: initialPage.cid),
+                   local.timeSeconds >= 5,
+                   (maxValid == 0 || local.timeSeconds < maxValid) {
+                    resumeSeconds = local.timeSeconds
+                }
+                if resumeSeconds >= 5 {
+                    showResumeBanner(at: resumeSeconds)
+                }
+            } else {
+                selectedPage = initialPage
             }
 
             guard !Task.isCancelled else { return }
@@ -365,7 +546,10 @@ final class VideoDetailViewModel {
             if let creds = await credsFetch, creds.isLoggedIn {
                 currentUserMid = creds.mid
             }
-            relatedVideos = await relatedFetch
+            let fetchedRelated = await relatedFetch
+        relatedVideos = settings.recommendApplyToRelated
+            ? fetchedRelated.filter { !settings.shouldFilterFeedItem($0) }
+            : fetchedRelated
             videoTags = await tagsFetch
             if let fetchedRelation = await relationFetch {
                 relation = fetchedRelation
@@ -381,13 +565,53 @@ final class VideoDetailViewModel {
 
     func selectPage(_ page: VideoPage) {
         guard selectedPage?.cid != page.cid else { return }
+        persistCurrentProgressLocally()
+        Task { await reportHeartbeatIfEligible(playType: 2, force: true) }
+        selectedPage = page
+        if let bvid = detail?.bvid, !bvid.isEmpty {
+            PlaybackMemoryStore.shared.saveUgcPage(bvid: bvid, cid: page.cid)
+        }
+        resumedFromSeconds = nil
+        let startTime: Double = {
+            guard settings.autoResumePlayback,
+                  let saved = PlaybackMemoryStore.shared.progress(forCid: page.cid),
+                  saved.timeSeconds >= 5 else {
+                return 0
+            }
+            let maxValid = Double(max(0, page.duration - 5))
+            return (maxValid == 0 || saved.timeSeconds < maxValid) ? saved.timeSeconds : 0
+        }()
+        if startTime >= 5 {
+            showResumeBanner(at: startTime)
+        }
+        triggerPlaybackLoad(cid: page.cid, qn: selectedQuality, startTime: startTime)
+    }
+
+    func selectInteractiveChoice(_ option: InteractiveEdgeOption) {
+        interactiveEdgeInfo = nil
+        pendingInteractiveEdge = nil
+        currentInteractiveEdgeId = option.id
+        let page = VideoPage(cid: option.cid, page: 1, part: option.title, duration: 0)
         selectedPage = page
         resumedFromSeconds = nil
-        triggerPlaybackLoad(cid: page.cid, qn: selectedQuality, startTime: 0)
+        triggerPlaybackLoad(cid: option.cid, qn: selectedQuality, startTime: 0)
     }
 
     /// In-place episode switcher for PGC / Bangumi playback without recreating the player engine or view hierarchy.
-    func switchToEpisode(_ newItem: VideoCardItem, preferredStartTime: Double = 0) async {
+    func switchToEpisode(
+        _ newItem: VideoCardItem,
+        preferredStartTime: Double = 0,
+        pgcType: Int? = nil,
+        sectionIndex: Int? = nil
+    ) async {
+        if selectedPage?.cid ?? 0 > 0, (selectedPage?.cid != newItem.cid || seedItem.epId != newItem.epId) {
+            persistCurrentProgressLocally()
+            await reportHeartbeatIfEligible(playType: 2, force: true)
+        }
+        if let pgcType, pgcType > 0 {
+            self.pgcType = pgcType
+        }
+        self.activePgcSectionIndex = sectionIndex
         seedItem = newItem
         resumedFromSeconds = nil
         errorMessage = nil
@@ -416,10 +640,29 @@ final class VideoDetailViewModel {
         selectedPage = page
 
         var startSeconds = preferredStartTime
+        if startSeconds < 5, settings.autoResumePlayback,
+           let local = PlaybackMemoryStore.shared.progress(forCid: newItem.cid),
+           local.timeSeconds >= 5 {
+            let maxValid = Double(max(0, newItem.duration - 5))
+            if maxValid == 0 || local.timeSeconds < maxValid {
+                startSeconds = local.timeSeconds
+            }
+        }
         if startSeconds >= 5 {
             showResumeBanner(at: startSeconds)
         } else {
             startSeconds = 0
+        }
+
+        if newItem.seasonId > 0 && newItem.epId > 0 {
+            PlaybackMemoryStore.shared.savePgcEpisode(
+                seasonId: newItem.seasonId,
+                epId: newItem.epId,
+                cid: newItem.cid,
+                sectionIndex: sectionIndex,
+                timeSeconds: startSeconds,
+                duration: Double(newItem.duration)
+            )
         }
 
         if newItem.cid > 0 {
@@ -760,6 +1003,7 @@ final class VideoDetailViewModel {
     func toggleDanmaku() {
         isDanmakuEnabled.toggle()
         if !isDanmakuEnabled {
+            selectedDanmaku = nil
             danmakuController.reset(to: activeEngine.currentTime)
         }
         toastCenter.show(
@@ -770,14 +1014,12 @@ final class VideoDetailViewModel {
 
     func selectEngine(_ kind: PlaybackEngineKind) {
         if kind == .mpv && !isMPVAvailable {
-            let notice = "未检测到 libmpv（可通过 brew install mpv 安装），已自动回退至 AVPlayer"
-            engineNotice = notice
-            toastCenter.show(notice, systemImage: "exclamationmark.triangle.fill")
             selectedEngineKind = .avplayer
             return
         }
         guard selectedEngineKind != kind else { return }
         let resumeTime = activeEngine.currentTime
+        isSilentEngineSwitch = true
         avPlayerEngine.shutdown()
         mpvEngine.shutdown()
         engineNotice = nil
@@ -965,10 +1207,15 @@ final class VideoDetailViewModel {
     }
 
     func shutdown() {
+        persistCurrentProgressLocally()
         let finalTime = Int(activeEngine.currentTime.rounded())
         let finalAid = detail?.aid ?? seedItem.aid
         let finalCid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
-        let shouldReport = settings.reportPlaybackHistory && finalAid > 0 && finalCid > 0 && finalTime > 0
+        let finalBvid = detail?.bvid ?? seedItem.bvid
+        let finalEpId = seedItem.epId
+        let finalSeasonId = seedItem.seasonId
+        let finalPgcType = pgcType
+        let shouldReport = settings.reportPlaybackHistory && finalCid > 0 && (finalAid > 0 || finalEpId > 0) && finalTime > 0
         let service = videoService
 
         if shouldReport {
@@ -977,7 +1224,11 @@ final class VideoDetailViewModel {
                     aid: finalAid,
                     cid: finalCid,
                     playedTime: finalTime,
-                    playType: 4
+                    playType: 4,
+                    bvid: finalBvid,
+                    epId: finalEpId,
+                    seasonId: finalSeasonId,
+                    pgcType: finalPgcType
                 )
             }
         }
@@ -1008,6 +1259,11 @@ final class VideoDetailViewModel {
         loadedDanmakuSegments.removeAll()
         inFlightDanmakuSegments.removeAll()
         loadedDanmakuSnapshot.removeAll()
+        selectedDanmaku = nil
+        interactiveEdgeInfo = nil
+        pendingInteractiveEdge = nil
+        interactiveGraphVersion = 0
+        currentInteractiveEdgeId = 0
         sleepTimerEndDate = nil
         sleepTimerRemainingText = nil
         sponsorSegments = []
@@ -1111,8 +1367,24 @@ final class VideoDetailViewModel {
     }
 
     private func handlePeriodicTick() async {
+        if !isLoadingStream, errorMessage == nil {
+            if selectedEngineKind == .avplayer, case let .failed(reason) = avPlayerEngine.state {
+                errorMessage = "播放失败：\(reason)"
+            } else if selectedEngineKind == .mpv, case let .failed(reason) = mpvEngine.state {
+                errorMessage = "播放失败：\(reason)"
+            }
+        }
+
         let currentTime = activeEngine.currentTime
         let playing = isCurrentlyPlaying
+
+        if interactiveEdgeInfo == nil,
+           let pending = pendingInteractiveEdge,
+           !pending.choices.isEmpty,
+           effectiveDuration > 2,
+           (activeEngine.state == .ended || currentTime >= max(0, effectiveDuration - 6.0)) {
+            interactiveEdgeInfo = pending
+        }
 
         let reachedSkipOutro = settings.skipOutroSeconds > 0
             && effectiveDuration > Double(settings.skipOutroSeconds) + 30
@@ -1122,7 +1394,13 @@ final class VideoDetailViewModel {
             || (effectiveDuration > 2 && currentTime >= effectiveDuration - 0.35 && !playing && lastObservedTime > 0)
             || reachedSkipOutro
         if reachedEnd && !hasHandledPlaybackEnd && !isLoadingStream {
+            if interactiveEdgeInfo != nil {
+                activeEngine.pause()
+                return
+            }
             hasHandledPlaybackEnd = true
+            persistCurrentProgressLocally(isCompleted: true)
+            Task { await reportHeartbeatIfEligible(playType: 4, force: true, isCompleted: true) }
             switch playRepeatMode {
             case .pause:
                 if reachedSkipOutro {
@@ -1189,7 +1467,7 @@ final class VideoDetailViewModel {
 
         danmakuController.syncClock(
             currentTime: currentTime,
-            isPlaying: playing,
+            isPlaying: playing && !isLoadingStream,
             playbackRate: playbackRate
         )
         let nowUptime = ProcessInfo.processInfo.systemUptime
@@ -1243,24 +1521,56 @@ final class VideoDetailViewModel {
         }
     }
 
-    private func reportHeartbeatIfEligible(playType: Int, force: Bool) async {
-        guard settings.reportPlaybackHistory else { return }
-        let aid = detail?.aid ?? seedItem.aid
+    private func persistCurrentProgressLocally(isCompleted: Bool = false) {
         let cid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
-        guard aid > 0, cid > 0 else { return }
+        guard cid > 0 else { return }
+        let time = isCompleted ? 0 : activeEngine.currentTime
+        let duration = effectiveDuration
+        if seedItem.seasonId > 0 && seedItem.epId > 0 {
+            PlaybackMemoryStore.shared.savePgcEpisode(
+                seasonId: seedItem.seasonId,
+                epId: seedItem.epId,
+                cid: cid,
+                sectionIndex: activePgcSectionIndex,
+                timeSeconds: time,
+                duration: duration
+            )
+        } else {
+            PlaybackMemoryStore.shared.saveCidProgress(cid: cid, timeSeconds: time, duration: duration)
+            let bvid = detail?.bvid ?? seedItem.bvid
+            if !bvid.isEmpty && (detail?.pages.count ?? 0) > 1 {
+                PlaybackMemoryStore.shared.saveUgcPage(bvid: bvid, cid: cid)
+            }
+        }
+    }
 
+    private func reportHeartbeatIfEligible(playType: Int, force: Bool, isCompleted: Bool = false) async {
         let now = ProcessInfo.processInfo.systemUptime
-        if !force && now - lastHeartbeatReportUptime < 15.0 {
+        if !force && now - lastHeartbeatReportUptime < 5.0 {
             return
         }
         lastHeartbeatReportUptime = now
+        persistCurrentProgressLocally(isCompleted: isCompleted)
 
+        guard settings.reportPlaybackHistory else { return }
+        let aid = detail?.aid ?? seedItem.aid
+        let cid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
+        let bvid = detail?.bvid ?? seedItem.bvid
+        let epId = seedItem.epId
+        let seasonId = seedItem.seasonId
+        guard cid > 0, (aid > 0 || epId > 0) else { return }
+
+        let reportedTime = isCompleted ? -1 : Int(activeEngine.currentTime.rounded())
         do {
             try await videoService.reportHeartbeat(
                 aid: aid,
                 cid: cid,
-                playedTime: Int(activeEngine.currentTime.rounded()),
-                playType: playType
+                playedTime: reportedTime,
+                playType: playType,
+                bvid: bvid,
+                epId: epId,
+                seasonId: seasonId,
+                pgcType: pgcType
             )
             hasReportedInitialHeartbeat = true
         } catch {
@@ -1326,6 +1636,9 @@ final class VideoDetailViewModel {
         loadedDanmakuSegments.removeAll()
         inFlightDanmakuSegments.removeAll()
         loadedDanmakuSnapshot.removeAll()
+        selectedDanmaku = nil
+        interactiveEdgeInfo = nil
+        pendingInteractiveEdge = nil
         danmakuMaskInfo = nil
         danmakuMaskController.reset()
         highEnergyCurve = HighEnergyCurve(stepSeconds: 1, values: [])
@@ -1378,6 +1691,24 @@ final class VideoDetailViewModel {
                     self.danmakuMaskInfo = mask
                 }
                 self.syncDanmakuPortraitMask()
+                if self.interactiveGraphVersion == 0,
+                   let meta = try? await m22.fetchInteractiveGraphMetadata(bvid: bvid, cid: cid),
+                   meta.graphVersion > 0 {
+                    self.interactiveGraphVersion = meta.graphVersion
+                    if self.currentInteractiveEdgeId == 0 {
+                        self.currentInteractiveEdgeId = meta.currentNodeId
+                    }
+                }
+                if self.interactiveGraphVersion > 0,
+                   let edge = try? await m22.fetchInteractiveEdgeInfo(
+                       bvid: bvid,
+                       graphVersion: self.interactiveGraphVersion,
+                       edgeId: self.currentInteractiveEdgeId
+                   ),
+                   !edge.choices.isEmpty {
+                    guard !Task.isCancelled, self.selectedPage?.cid == cid || self.detail?.cid == cid else { return }
+                    self.pendingInteractiveEdge = edge
+                }
             }
         }
         initialDanmakuLoadTask?.cancel()
@@ -1400,38 +1731,59 @@ final class VideoDetailViewModel {
             playStreamInfo = streamInfo
             updateQualityOptions(from: streamInfo)
 
-            let source = try buildPlaybackSource(
-                from: streamInfo,
-                bvid: bvid,
-                preferredQN: qn,
-                engineKind: selectedEngineKind,
-                startTime: startTime
-            )
+            var didAutoSwitchToMPV = false
+            if selectedEngineKind == .avplayer,
+               isMPVAvailable,
+               let dashVideos = streamInfo.dash?.video,
+               !dashVideos.isEmpty {
+                let candidate = selectVideoStream(
+                    from: dashVideos,
+                    preferredQN: qn,
+                    codecPreference: selectedCodec,
+                    preferAppleHardwareCodec: true
+                )
+                let lowerCodec = candidate.codecs.lowercased()
+                if isHDRorDolbyVisionStream(candidate) || lowerCodec.hasPrefix("av01") {
+                    didAutoSwitchToMPV = true
+                    isSilentEngineSwitch = true
+                    selectedEngineKind = .mpv
+                }
+            }
 
             let effectiveStartTime: Double = {
                 if startTime > 0 { return startTime }
+                if settings.autoResumePlayback && streamInfo.lastPlayTimeMs >= 5_000 {
+                    let streamResume = Double(streamInfo.lastPlayTimeMs) / 1000.0
+                    let knownDuration = Double(selectedPage?.duration ?? detail?.duration ?? seedItem.duration)
+                    if knownDuration <= 0 || streamResume < knownDuration - 5 {
+                        showResumeBanner(at: streamResume)
+                        return streamResume
+                    }
+                }
                 let skipIntro = Double(settings.skipIntroSeconds)
                 if skipIntro > 0 && (detail?.duration ?? 0) > settings.skipIntroSeconds + 15 {
                     return skipIntro
                 }
                 return 0
             }()
-            let effectiveSource = effectiveStartTime == source.startTime
-                ? source
-                : MediaPlaybackSource(
-                    video: source.video,
-                    audio: source.audio,
-                    referer: source.referer,
-                    userAgent: source.userAgent,
-                    startTime: effectiveStartTime,
-                    subtitleURLs: source.subtitleURLs
-                )
+
+            let effectiveSource = try buildPlaybackSource(
+                from: streamInfo,
+                bvid: bvid,
+                preferredQN: qn,
+                engineKind: selectedEngineKind,
+                startTime: effectiveStartTime
+            )
 
             if selectedEngineKind == .mpv {
                 do {
+                    if didAutoSwitchToMPV {
+                        avPlayerEngine.shutdown()
+                    }
                     mpvEngine.enableHardwareDecode = settings.enableHardwareDecode
                     applyMPVSuperResolutionAndAudio()
                     try await mpvEngine.load(effectiveSource)
+                    isSilentEngineSwitch = false
                     guard !Task.isCancelled else {
                         mpvEngine.shutdown()
                         return
@@ -1443,9 +1795,7 @@ final class VideoDetailViewModel {
                         mpvEngine.pause()
                     }
                 } catch BiliMediaError.mpvUnavailable {
-                    let notice = "未检测到 libmpv（可通过 brew install mpv 安装），已自动回退至 AVPlayer"
-                    engineNotice = notice
-                    toastCenter.show(notice, systemImage: "exclamationmark.triangle.fill")
+                    isSilentEngineSwitch = false
                     selectedEngineKind = .avplayer
                     let fallbackSource = try buildPlaybackSource(
                         from: streamInfo,
@@ -1468,6 +1818,7 @@ final class VideoDetailViewModel {
                 }
             } else {
                 try await avPlayerEngine.load(effectiveSource)
+                isSilentEngineSwitch = false
                 guard !Task.isCancelled else {
                     avPlayerEngine.shutdown()
                     return
@@ -1533,10 +1884,43 @@ final class VideoDetailViewModel {
             guard !Task.isCancelled, selectedPage?.cid == cid || detail?.cid == cid else { return }
             subtitleTracks = extras.subtitles
             viewPoints = extras.viewPoints
-            if settings.autoEnableSubtitle, let firstTrack = extras.subtitles.first {
-                selectedSubtitleTrack = firstTrack
-                if let cues = try? await playerExtrasService.fetchSubtitleCues(urlString: firstTrack.subtitleURL) {
-                    subtitleCues = cues
+            if settings.autoEnableSubtitle, !extras.subtitles.isEmpty {
+                let pref = settings.subtitleLanguagePreference
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                if pref != "off" && pref != "none" {
+                    let preferredTrack: SubtitleTrack? = {
+                        if let exact = extras.subtitles.first(where: { $0.lan.lowercased() == pref }) {
+                            return exact
+                        }
+                        let aliases: [String] = {
+                            if pref.hasPrefix("zh-cn") || pref == "zh" || pref == "zh-hans" || pref == "ai-zh" {
+                                return ["zh-cn", "zh-hans", "ai-zh", "zh"]
+                            } else if pref.hasPrefix("zh-hk") || pref.hasPrefix("zh-tw") || pref == "zh-hant" {
+                                return ["zh-hant", "zh-hk", "zh-tw", "zh"]
+                            } else if pref.hasPrefix("en") || pref == "ai-en" {
+                                return ["en-us", "en", "ai-en"]
+                            } else if pref.hasPrefix("ja") || pref == "ai-ja" {
+                                return ["ja", "ai-ja"]
+                            }
+                            return [pref]
+                        }()
+                        for alias in aliases {
+                            if let matched = extras.subtitles.first(where: { track in
+                                let lan = track.lan.lowercased()
+                                return lan == alias || lan.hasPrefix(alias)
+                            }) {
+                                return matched
+                            }
+                        }
+                        return extras.subtitles.first
+                    }()
+                    if let chosenTrack = preferredTrack {
+                        selectedSubtitleTrack = chosenTrack
+                        if let cues = try? await playerExtrasService.fetchSubtitleCues(urlString: chosenTrack.subtitleURL) {
+                            subtitleCues = cues
+                        }
+                    }
                 }
             } else {
                 selectedSubtitleTrack = nil
@@ -1933,7 +2317,8 @@ final class VideoDetailViewModel {
         )
         let selectedAudio = selectAudioStream(
             from: dash.audio,
-            preference: selectedAudioQuality
+            preference: selectedAudioQuality,
+            engineKind: engineKind
         )
 
         let videoURLs = orderedStreamURLs(
@@ -1990,7 +2375,12 @@ final class VideoDetailViewModel {
             rateLabel,
         ].filter { !$0.isEmpty }.joined(separator: " · ")
 
-        let referer = URL(string: "\(BiliHost.web)/video/\(bvid)/") ?? URL(string: BiliHost.web)!
+        let referer: URL = {
+            if seedItem.epId > 0, let pgcURL = URL(string: "\(BiliHost.web)/bangumi/play/ep\(seedItem.epId)") {
+                return pgcURL
+            }
+            return URL(string: "\(BiliHost.web)/video/\(bvid)/") ?? URL(string: BiliHost.web)!
+        }()
 
         return MediaPlaybackSource(
             video: videoTrack,
@@ -2076,11 +2466,45 @@ final class VideoDetailViewModel {
         } ?? streams[0]
     }
 
+    private func isAVPlayerCompatibleAudio(_ stream: DashMediaStream) -> Bool {
+        if stream.id == 30251 { return false }
+        let lower = stream.codecs.lowercased()
+        if lower.contains("flac") || lower.contains("opus") {
+            return false
+        }
+        return true
+    }
+
     private func selectAudioStream(
         from streams: [DashMediaStream],
-        preference: AudioQualityPreference
+        preference: AudioQualityPreference,
+        engineKind: PlaybackEngineKind
     ) -> DashMediaStream? {
         guard !streams.isEmpty else { return nil }
+
+        if engineKind == .avplayer {
+            // Apple AVPlayer HLS fMP4 does not support FLAC (30251) or Opus audio tracks.
+            let compatible = streams.filter(isAVPlayerCompatibleAudio)
+            let pool = compatible.isEmpty ? streams : compatible
+            let aacTracks = pool.filter { $0.codecs.lowercased().hasPrefix("mp4a") }
+
+            switch preference {
+            case .auto, .hiRes:
+                // Prefer highest-bitrate AAC (e.g. 30280 192K) for universal macOS output compatibility,
+                // falling back to other AVPlayer-compatible streams (e.g. ec-3) when AAC is absent.
+                return aacTracks.max(by: { $0.bandwidth < $1.bandwidth })
+                    ?? pool.max(by: { $0.bandwidth < $1.bandwidth })
+            case .dolby:
+                return pool.first(where: { $0.id == 30250 || $0.codecs.lowercased().contains("ec-3") })
+                    ?? aacTracks.max(by: { $0.bandwidth < $1.bandwidth })
+                    ?? pool.max(by: { $0.bandwidth < $1.bandwidth })
+            case .standard:
+                return pool.first(where: { $0.id == 30280 })
+                    ?? aacTracks.min(by: { abs($0.bandwidth - 192_000) < abs($1.bandwidth - 192_000) })
+                    ?? pool.min(by: { abs($0.bandwidth - 192_000) < abs($1.bandwidth - 192_000) })
+            }
+        }
+
         switch preference {
         case .auto:
             return streams.max(by: { $0.bandwidth < $1.bandwidth })
@@ -2192,7 +2616,10 @@ struct VideoPlayerStageView: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    MPVVideoPlayerView(engine: viewModel.mpvEngine)
+                    MPVVideoPlayerView(
+                        engine: viewModel.mpvEngine,
+                        isFullscreen: isPlayerFullscreen
+                    )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -2225,9 +2652,10 @@ struct VideoPlayerStageView: View {
             DanmakuOverlayView(
                 controller: viewModel.danmakuController,
                 config: viewModel.effectiveDanmakuConfig,
-                isPlaying: viewModel.isCurrentlyPlaying && !isTransitioning,
+                isPlaying: viewModel.isCurrentlyPlaying && !viewModel.isLoadingStream && !isTransitioning,
                 maskController: viewModel.danmakuMaskController,
-                isVideoAspectFill: viewModel.isVideoAspectFill
+                isVideoAspectFill: viewModel.isVideoAspectFill,
+                selectedDanmakuID: viewModel.selectedDanmaku?.entry.id
             )
             .onAppear {
                 viewModel.syncDanmakuPortraitMask()
@@ -2251,9 +2679,7 @@ struct VideoPlayerStageView: View {
                 InteractiveChoicesOverlayView(
                     edgeInfo: edge,
                     onSelect: { option in
-                        viewModel.interactiveEdgeInfo = nil
-                        let page = VideoPage(cid: option.cid, page: 1, part: option.title, duration: 0)
-                        viewModel.selectPage(page)
+                        viewModel.selectInteractiveChoice(option)
                     },
                     onDismiss: { viewModel.interactiveEdgeInfo = nil }
                 )
@@ -2268,17 +2694,79 @@ struct VideoPlayerStageView: View {
                 onGoHome: onGoHome
             )
 
-            if viewModel.isLoadingStream || viewModel.isLoadingDetail {
-                HStack(spacing: BiliSpacing.sm) {
-                    ProgressView()
+            let isInitialColdLoad = (viewModel.isLoadingDetail || viewModel.isLoadingStream) && !viewModel.isSilentEngineSwitch
+            if isInitialColdLoad {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+                    .padding(12)
+                    .biliGlass(.clear, in: Circle())
+                    .environment(\.colorScheme, .dark)
+            } else if let stageError = viewModel.stagePlaybackErrorMessage {
+                VStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(stageError)
+                            .biliFont(.controlLabel)
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(4)
+                    }
+
+                    let streamMeta = viewModel.activeStreamBadge.isEmpty
+                        ? viewModel.activeCodecSummary
+                        : viewModel.activeStreamBadge
+                    if !streamMeta.isEmpty {
+                        Text(streamMeta)
+                            .biliFont(.badge)
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                    }
+
+                    if viewModel.selectedEngineKind == .avplayer,
+                       !viewModel.isMPVAvailable,
+                       (viewModel.selectedQuality >= 125
+                        || viewModel.activeCodecSummary.contains("AV1")
+                        || viewModel.activeCodecSummary.contains("杜比")) {
+                        Text("当前系统环境未启用 HDR 或该编码不被 AVPlayer 原生支持，可尝试切换画质或安装 libmpv")
+                            .biliFont(.meta)
+                            .foregroundStyle(.white.opacity(0.72))
+                            .multilineTextAlignment(.center)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button("重试") {
+                            viewModel.reloadCurrentStream()
+                        }
+                        .biliGlassButton(prominent: true)
+                        .buttonBorderShape(.capsule)
                         .controlSize(.small)
-                    Text("正在解析播放流…")
-                        .biliFont(.controlLabel)
-                        .foregroundStyle(.white)
+
+                        if viewModel.selectedEngineKind == .avplayer, viewModel.isMPVAvailable {
+                            Button("切换至 libmpv") {
+                                viewModel.selectEngine(.mpv)
+                            }
+                            .biliGlassButton(prominent: false)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                        }
+
+                        if let fallback = viewModel.fallbackNonHDRQualityOption {
+                            Button("切换至 \(fallback.label)") {
+                                viewModel.selectQuality(fallback.qn)
+                            }
+                            .biliGlassButton(prominent: false)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                        }
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .biliGlass(.clear, in: Capsule())
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .frame(maxWidth: 440)
+                .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .biliGlass(.clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .environment(\.colorScheme, .dark)
             }
         }
@@ -2383,6 +2871,7 @@ struct VideoDetailView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(PlayerFullscreenState.self) private var fullscreenState
+    @Environment(VideoHeroTransitionCoordinator.self) private var heroCoordinator: VideoHeroTransitionCoordinator?
     @AppStorage("bilimac.videoInspectorWidth.v2") private var storedInspectorWidth: Double = 320
     @State private var viewModel: VideoDetailViewModel
     @State private var activeSidebarTab: VideoSidebarTab
@@ -2484,12 +2973,19 @@ struct VideoDetailView: View {
                 .background {
                     videoAmbientGlow
                 }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .global)
+                } action: { rect in
+                    heroCoordinator?.updateMeasuredPlayerStageGlobalRect(rect)
+                }
 
                 ScrollView {
                     belowPlayerContent
                         .padding(.horizontal, 12)
                         .padding(.bottom, 18)
+                        .biliHideEnclosingScrollbars()
                 }
+                .scrollIndicators(.hidden)
                 .biliScrollEdgeEffect(.soft)
                 .zIndex(1)
             }
@@ -2519,19 +3015,28 @@ struct VideoDetailView: View {
                 .zIndex(20)
 
                 inspectorContent
-                    .background(
-                        Color(nsColor: .controlBackgroundColor)
-                            .opacity(colorScheme == .dark ? 0.58 : 0.82),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    )
+                    .background {
+                        if reduceTransparency {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color(nsColor: .controlBackgroundColor))
+                        } else {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(.ultraThinMaterial)
+                        }
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(
-                                colorScheme == .dark
-                                    ? Color.white.opacity(0.07)
-                                    : Color.black.opacity(0.055),
-                                lineWidth: 0.5
+                                LinearGradient(
+                                    colors: [
+                                        colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.65),
+                                        colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.06),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.65
                             )
                             .allowsHitTesting(false)
                     }
@@ -3440,7 +3945,7 @@ struct VideoDetailView: View {
                 ],
                 selection: $activeSidebarTab,
                 fullWidth: true,
-                useGlass: false
+                useGlass: true
             )
             .padding(.horizontal, 10)
             .padding(.top, 10)
@@ -3473,7 +3978,7 @@ struct VideoDetailView: View {
             if viewModel.relatedVideos.isEmpty {
                 ContentUnavailableView("暂无相关视频", systemImage: "play.rectangle.on.rectangle")
             } else {
-                ScrollView {
+                ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 2) {
                         ForEach(viewModel.relatedVideos) { related in
                             NavigationLink(value: related) {
@@ -3503,7 +4008,9 @@ struct VideoDetailView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
+                    .biliHideEnclosingScrollbars()
                 }
+                .scrollIndicators(.hidden)
             }
         }
     }
@@ -3644,7 +4151,7 @@ private struct RelatedVideoSidebarRow: View {
 /// Declarative split layout pairing the fluid video stage column with a freely resizable inspector panel.
 /// Automatically clamps the inspector width against available container space so resizing the window
 /// or toggling the native macOS sidebar never clips or overlaps either column.
-private struct VideoDetailResponsiveSplitLayout: Layout {
+struct VideoDetailResponsiveSplitLayout: Layout {
     var inspectorPresented: Bool
     var desiredInspectorWidth: CGFloat
     var minInspectorWidth: CGFloat
@@ -3743,7 +4250,7 @@ private struct VideoStageDeclarativeColumnLayout: Layout {
 /// Native AppKit-backed draggable vertical divider between the video stage and right inspector.
 /// Uses screen-space `NSEvent.mouseLocation` + `resetCursorRects()` for 120Hz zero-jitter dragging
 /// even across `AVPlayerView` boundaries, plus double-click to reset to default width.
-private struct InspectorResizeHandle: View {
+struct InspectorResizeHandle: View {
     let onDragChanged: (CGFloat) -> Void
     let onDragEnded: () -> Void
     let onReset: () -> Void

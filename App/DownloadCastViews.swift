@@ -70,17 +70,47 @@ final class DownloadManager {
         let client: BiliClient?
     }
 
-    private let baseDirectory: URL
-    private let manifestURL: URL
+    static var defaultDownloadsDirectory: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return caches.appendingPathComponent("BiliMac/Downloads", isDirectory: true)
+    }
+
+    private(set) var baseDirectory: URL
+    private var manifestURL: URL
     private var activeTasks: [String: Task<Void, Never>] = [:]
     private var pendingQueue: [PendingDownloadJob] = []
     private var registeredClient: BiliClient?
 
     private init() {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        self.baseDirectory = caches.appendingPathComponent("BiliMac/Downloads", isDirectory: true)
-        self.manifestURL = baseDirectory.appendingPathComponent("manifest.json")
+        let initialDir = Self.resolveDirectory(from: UserDefaults.standard.string(forKey: "bilimac.pref.customDownloadDir") ?? "")
+        self.baseDirectory = initialDir
+        self.manifestURL = initialDir.appendingPathComponent("manifest.json")
+        try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        loadManifest()
+    }
+
+    private static func resolveDirectory(from customPath: String) -> URL {
+        let trimmed = customPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return defaultDownloadsDirectory }
+        let expanded = NSString(string: trimmed).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            if FileManager.default.isWritableFile(atPath: url.path) {
+                return url
+            }
+        } catch {
+            // Fall back to default directory if custom path is unavailable
+        }
+        return defaultDownloadsDirectory
+    }
+
+    func updateBaseDirectory(customPath: String) {
+        let resolved = Self.resolveDirectory(from: customPath)
+        guard resolved.standardizedFileURL != baseDirectory.standardizedFileURL else { return }
+        baseDirectory = resolved
+        manifestURL = resolved.appendingPathComponent("manifest.json")
         try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
         loadManifest()
     }
@@ -815,16 +845,19 @@ struct DownloadsScreen: View {
                     description: Text("在任意视频详情页点击「缓存」按钮即可将完整音视频合成 MP4 保存到本地。")
                 )
             } else {
-                VStack(spacing: 0) {
-                    summaryBar
-                    Divider()
-                    List {
-                        ForEach(manager.tasks) { task in
-                            downloadTaskRow(task)
-                                .padding(.vertical, 4)
-                        }
+                List {
+                    Section {
+                        summaryBar
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    ForEach(manager.tasks) { task in
+                        downloadTaskRow(task)
+                            .padding(.vertical, 4)
                     }
                 }
+                .biliScrollEdgeEffect(.soft, for: .top)
             }
         }
         .onAppear {

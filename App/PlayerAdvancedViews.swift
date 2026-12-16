@@ -86,55 +86,6 @@ struct ViewPointsBarView: View {
     }
 }
 
-struct DanmakuComposerBarView: View {
-    @Binding var text: String
-    let isSending: Bool
-    let blockedKeywordCount: Int
-    let onSend: () -> Void
-    let onOpenBlocklist: () -> Void
-
-    var body: some View {
-        HStack(spacing: BiliSpacing.sm) {
-            TextField("发一条弹幕见证当下…", text: $text)
-                .textFieldStyle(.plain)
-                .biliFont(.body)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    BiliPalette.subtleFill,
-                    in: RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
-                )
-                .onSubmit(onSend)
-
-            Button(action: onSend) {
-                if isSending {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Label("发送弹幕", systemImage: "paperplane.fill")
-                        .biliFont(.controlLabel)
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
-
-            Button(action: onOpenBlocklist) {
-                Label(
-                    blockedKeywordCount > 0 ? "屏蔽词 (\(blockedKeywordCount))" : "屏蔽词",
-                    systemImage: "line.3.horizontal.decrease.circle"
-                )
-                .biliFont(.controlLabel)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .biliCardSurface(cornerRadius: BiliRadius.card)
-    }
-}
-
 struct DanmakuBlocklistSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var keywords: [String]

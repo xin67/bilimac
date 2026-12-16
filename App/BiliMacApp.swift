@@ -222,6 +222,7 @@ private struct PlaylistPlayerView: View {
 @MainActor
 final class BiliMacAppDelegate: NSObject, NSApplicationDelegate {
     private var appearanceObservation: NSKeyValueObservation?
+    static var minimizeToTrayEnabled = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -231,6 +232,15 @@ final class BiliMacAppDelegate: NSObject, NSApplicationDelegate {
                 BiliMacAppDelegate.updateDockIcon()
             }
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            if let mainWindow = sender.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+                mainWindow.makeKeyAndOrderFront(nil)
+            }
+        }
+        return true
     }
 
     static func applyAppearanceMode(_ mode: AppAppearanceMode) {
@@ -253,6 +263,76 @@ final class BiliMacAppDelegate: NSObject, NSApplicationDelegate {
             NSApp.applicationIconImage = image
             NSApp.dockTile.display()
         }
+    }
+}
+
+@MainActor
+private final class MainWindowDelegateProxy: NSObject, NSWindowDelegate {
+    nonisolated(unsafe) weak var originalDelegate: (any NSWindowDelegate)?
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if BiliMacAppDelegate.minimizeToTrayEnabled {
+            sender.orderOut(nil)
+            return false
+        }
+        if let originalDelegate,
+           originalDelegate.responds(to: #selector(NSWindowDelegate.windowShouldClose(_:))) {
+            return originalDelegate.windowShouldClose?(sender) ?? true
+        }
+        return true
+    }
+
+    nonisolated override func responds(to aSelector: Selector!) -> Bool {
+        if super.responds(to: aSelector) { return true }
+        return originalDelegate?.responds(to: aSelector) ?? false
+    }
+
+    nonisolated override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if let originalDelegate, originalDelegate.responds(to: aSelector) {
+            return originalDelegate
+        }
+        return super.forwardingTarget(for: aSelector)
+    }
+}
+
+private struct MainWindowBehaviorConfigurator: NSViewRepresentable {
+    let pureBlackTheme: Bool
+    let appearanceMode: AppAppearanceMode
+
+    @MainActor
+    final class Coordinator {
+        let proxy = MainWindowDelegateProxy()
+        weak var attachedWindow: NSWindow?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async { [weak view] in
+            configure(window: view?.window, coordinator: context.coordinator)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { [weak nsView] in
+            configure(window: nsView?.window, coordinator: context.coordinator)
+        }
+    }
+
+    @MainActor
+    private func configure(window: NSWindow?, coordinator: Coordinator) {
+        guard let window else { return }
+        if coordinator.attachedWindow !== window {
+            if window.delegate !== coordinator.proxy {
+                coordinator.proxy.originalDelegate = window.delegate
+                window.delegate = coordinator.proxy
+            }
+            coordinator.attachedWindow = window
+        }
+        let isDark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        window.backgroundColor = (pureBlackTheme && isDark) ? .black : .windowBackgroundColor
     }
 }
 
@@ -335,11 +415,24 @@ struct BiliMacApp: App {
     var body: some Scene {
         WindowGroup("BiliMac") {
             ContentView(client: sharedClient, settings: appSettings)
+                .environment(\.biliPureBlackTheme, appSettings.pureBlackTheme)
+                .biliFontScale(Double(appSettings.uiScalePercent) / 100.0)
+                .tint(Color.biliAccent(fromHex: appSettings.customAccentHex))
+                .background(
+                    MainWindowBehaviorConfigurator(
+                        pureBlackTheme: appSettings.pureBlackTheme,
+                        appearanceMode: appSettings.appearanceMode
+                    )
+                )
                 .onAppear {
                     BiliMacAppDelegate.applyAppearanceMode(appSettings.appearanceMode)
+                    BiliMacAppDelegate.minimizeToTrayEnabled = appSettings.minimizeToTray
                 }
                 .onChange(of: appSettings.appearanceMode) { _, newMode in
                     BiliMacAppDelegate.applyAppearanceMode(newMode)
+                }
+                .onChange(of: appSettings.minimizeToTray) { _, enabled in
+                    BiliMacAppDelegate.minimizeToTrayEnabled = enabled
                 }
         }
         .windowToolbarStyle(.unified)
@@ -350,6 +443,9 @@ struct BiliMacApp: App {
 
         Settings {
             SettingsView(settings: appSettings, client: sharedClient)
+                .environment(\.biliPureBlackTheme, appSettings.pureBlackTheme)
+                .biliFontScale(Double(appSettings.uiScalePercent) / 100.0)
+                .tint(Color.biliAccent(fromHex: appSettings.customAccentHex))
         }
 
         MenuBarExtra("BiliMac", systemImage: "play.tv.fill", isInserted: $appSettings.showMenuBarExtra) {
@@ -371,14 +467,17 @@ private struct ContentView: View {
     private let dynamicService: DynamicService
     private let messageService: MessageService
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedSection: SidebarSection?
-    @State private var mountedSections: Set<SidebarSection>
     @State private var navigationPath = NavigationPath()
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var fullscreenState = PlayerFullscreenState()
+    @State private var heroCoordinator = VideoHeroTransitionCoordinator()
     private struct WebSheetDestination: Identifiable { let id = UUID(); let url: URL; let title: String }
     private struct AudioDeepLinkDestination: Identifiable { let id: Int64 }
 
+    @State private var isBootstrapReady = false
     @State private var unreadDynamicCount = 0
     @State private var unreadMessageSummary = MessageUnreadSummary()
     @State private var webSheetDestination: WebSheetDestination?
@@ -414,7 +513,6 @@ private struct ContentView: View {
         self.dynamicService = dynamicService
         self.messageService = messageService
         _selectedSection = State(initialValue: launchSection)
-        _mountedSections = State(initialValue: [launchSection])
         _authViewModel = State(initialValue: AuthSessionViewModel(client: client))
         _recommendedViewModel = State(
             initialValue: FeedViewModel(
@@ -459,23 +557,49 @@ private struct ContentView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: $selectedSection) {
-                Section("发现") {
-                    ForEach(orderedSidebarSections(from: SidebarSection.discoverSections)) { section in
-                        sidebarRow(for: section)
-                            .tag(section)
+                if settings.hideSidebarLabels {
+                    Section {
+                        ForEach(orderedSidebarSections(from: SidebarSection.discoverSections)) { section in
+                            sidebarRow(for: section)
+                                .tag(section)
+                        }
                     }
-                }
+                    Section {
+                        ForEach(orderedSidebarSections(from: SidebarSection.personalSections)) { section in
+                            sidebarRow(for: section)
+                                .tag(section)
+                        }
+                    }
+                } else {
+                    Section("发现") {
+                        ForEach(orderedSidebarSections(from: SidebarSection.discoverSections)) { section in
+                            sidebarRow(for: section)
+                                .tag(section)
+                        }
+                    }
 
-                Section("我的") {
-                    ForEach(orderedSidebarSections(from: SidebarSection.personalSections)) { section in
-                        sidebarRow(for: section)
-                            .tag(section)
+                    Section("我的") {
+                        ForEach(orderedSidebarSections(from: SidebarSection.personalSections)) { section in
+                            sidebarRow(for: section)
+                                .tag(section)
+                        }
                     }
                 }
             }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 216, max: 270)
+            .navigationSplitViewColumnWidth(
+                min: settings.hideSidebarLabels ? 64 : 180,
+                ideal: settings.hideSidebarLabels ? 72 : 216,
+                max: settings.hideSidebarLabels ? 86 : 270
+            )
             .safeAreaInset(edge: .bottom) {
-                SidebarAccountFooter(viewModel: authViewModel)
+                SidebarAccountFooter(
+                    viewModel: authViewModel,
+                    compact: settings.hideSidebarLabels,
+                    onOpenAccountCenter: {
+                        navigationPath = NavigationPath()
+                        selectedSection = .account
+                    }
+                )
             }
         } detail: {
             NavigationStack(path: $navigationPath) {
@@ -504,10 +628,20 @@ private struct ContentView: View {
                         PlaylistPlayerView(route: queueRoute, client: client, settings: settings)
                     }
                     .navigationDestination(for: UserSpaceRoute.self) { spaceRoute in
-                        UserSpaceView(route: spaceRoute, client: client)
+                        UserSpaceView(
+                            route: spaceRoute,
+                            client: client,
+                            currentUserMid: authViewModel.currentUser?.isLogin == true ? (authViewModel.currentUser?.mid ?? 0) : 0,
+                            onOpenVideo: { video in
+                                navigationPath.append(video)
+                            },
+                            onOpenPgc: { pgc in
+                                navigationPath.append(pgc)
+                            }
+                        )
                     }
                     .navigationDestination(for: LiveRoomCard.self) { room in
-                        LiveRoomDetailView(room: room, client: client)
+                        LiveRoomDetailView(room: room, client: client, settings: settings)
                     }
                     .navigationDestination(for: PgcCardItem.self) { pgc in
                         PgcSeasonDetailView(
@@ -535,9 +669,19 @@ private struct ContentView: View {
                         )
                     }
             }
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { newFrame in
+                heroCoordinator.detailStageGlobalFrame = newFrame
+            }
+            .overlay {
+                VideoHeroTransitionOverlay(coordinator: heroCoordinator)
+            }
+            .background(settings.pureBlackTheme && colorScheme == .dark ? Color.black : Color.clear)
         }
 
         .environment(fullscreenState)
+        .environment(heroCoordinator)
         .sheet(isPresented: $authViewModel.isPresentingLoginSheet) {
             LoginSheetView(viewModel: authViewModel)
         }
@@ -551,7 +695,6 @@ private struct ContentView: View {
             handleDeepLink(url)
         }
         .onChange(of: selectedSection) { _, newSection in
-            mountedSections.insert(newSection ?? .recommended)
             navigationPath = NavigationPath()
             if newSection == .dynamic {
                 unreadDynamicCount = 0
@@ -566,7 +709,9 @@ private struct ContentView: View {
                 unreadDynamicCount = 0
                 unreadMessageSummary = MessageUnreadSummary()
             }
-            Task { await recommendedViewModel.refresh() }
+            if isBootstrapReady {
+                Task { await recommendedViewModel.refresh(userInitiated: false) }
+            }
         }
         .onChange(of: settings.networkProxyURL) { _, _ in
             Task { await client.applyNetworkConfig(settings.networkAdvancedConfig) }
@@ -577,10 +722,21 @@ private struct ContentView: View {
         .onChange(of: settings.networkRetryCount) { _, _ in
             Task { await client.applyNetworkConfig(settings.networkAdvancedConfig) }
         }
+        .onChange(of: settings.recommendSourceApp) { _, _ in
+            if isBootstrapReady {
+                Task { await recommendedViewModel.refresh(userInitiated: false) }
+            }
+        }
+        .onChange(of: settings.customDownloadDir) { _, newDir in
+            DownloadManager.shared.updateBaseDirectory(customPath: newDir)
+        }
         .task {
             await client.applyNetworkConfig(settings.networkAdvancedConfig)
             DownloadManager.shared.registerClient(client)
+            DownloadManager.shared.updateBaseDirectory(customPath: settings.customDownloadDir)
+            BiliCacheManager.performStartupMaintenance(maxCacheSizeMB: settings.maxCacheSizeMB)
             _ = try? await client.router.ensureAnonymousFingerprint(using: client)
+            isBootstrapReady = true
             await authViewModel.loadSavedSession()
             await refreshUnreadBadges()
             while !Task.isCancelled {
@@ -686,19 +842,42 @@ private struct ContentView: View {
 
     @ViewBuilder
     private func sidebarRow(for section: SidebarSection) -> some View {
-        HStack(spacing: 8) {
-            Label {
-                Text(section.rawValue)
-                    .biliFont(.rowTitle)
-                    .lineLimit(1)
-            } icon: {
-                Image(systemName: section.symbolName)
-            }
-            Spacer(minLength: 4)
-            if section == .dynamic {
-                sidebarUnreadBadge(count: unreadDynamicCount, mode: settings.dynamicBadgeMode)
-            } else if section == .messages {
-                sidebarUnreadBadge(count: computedMessageUnreadCount, mode: settings.messageBadgeMode)
+        Group {
+            if settings.hideSidebarLabels {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: section.symbolName)
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                    if section == .dynamic && unreadDynamicCount > 0 && settings.dynamicBadgeMode != .hidden {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 7, height: 7)
+                            .offset(x: -4, y: 1)
+                    } else if section == .messages && computedMessageUnreadCount > 0 && settings.messageBadgeMode != .hidden {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 7, height: 7)
+                            .offset(x: -4, y: 1)
+                    }
+                }
+                .help(section.rawValue)
+                .accessibilityLabel(section.rawValue)
+            } else {
+                HStack(spacing: 8) {
+                    Label {
+                        Text(section.rawValue)
+                            .biliFont(.rowTitle)
+                            .lineLimit(1)
+                    } icon: {
+                        Image(systemName: section.symbolName)
+                    }
+                    Spacer(minLength: 4)
+                    if section == .dynamic {
+                        sidebarUnreadBadge(count: unreadDynamicCount, mode: settings.dynamicBadgeMode)
+                    } else if section == .messages {
+                        sidebarUnreadBadge(count: computedMessageUnreadCount, mode: settings.messageBadgeMode)
+                    }
+                }
             }
         }
         .padding(.vertical, 2)
@@ -737,158 +916,136 @@ private struct ContentView: View {
         let currentMid = isLoggedIn ? authViewModel.currentUser?.mid : nil
         let activeSection = selectedSection ?? .recommended
 
-        // Lazy-mounted Keep-Alive ZStack (analogous to PiliPlus PageView + AutomaticKeepAliveClientMixin):
-        // Each visited sidebar tab stays mounted in memory so ScrollView offset, view state, and images
-        // never reload on tab switching, while unvisited tabs incur zero eager startup requests.
-        ZStack {
-            if mountedSections.contains(.recommended) {
+        // Render only the active tab's view hierarchy so macOS 26's unified toolbar
+        // scrollEdgeEffect (NSScrollPocket) always binds cleanly to the active ScrollView.
+        // All ViewModels stay alive as @State on ContentView, keeping tab switches instant.
+        Group {
+            switch activeSection {
+            case .recommended:
                 FeedGridScreen(
                     viewModel: recommendedViewModel,
                     onOpenUserSpace: { route in
                         navigationPath.append(route)
                     },
-                    isActiveTab: activeSection == .recommended
+                    onOpenVideo: { item, coverRect in
+                        heroCoordinator.beginOpen(
+                            item: item,
+                            sourceGlobalRect: coverRect,
+                            reduceMotion: reduceMotion
+                        ) {
+                            navigationPath.append(item)
+                        }
+                    },
+                    isActiveTab: true,
+                    isBootstrapReady: isBootstrapReady
                 )
-                .opacity(activeSection == .recommended ? 1 : 0)
-                .allowsHitTesting(activeSection == .recommended)
-                .zIndex(activeSection == .recommended ? 1 : 0)
-            }
-
-            if mountedSections.contains(.popular) {
+            case .popular:
                 FeedGridScreen(
                     viewModel: popularViewModel,
                     onOpenUserSpace: { route in
                         navigationPath.append(route)
                     },
-                    isActiveTab: activeSection == .popular
+                    onOpenVideo: { item, coverRect in
+                        heroCoordinator.beginOpen(
+                            item: item,
+                            sourceGlobalRect: coverRect,
+                            reduceMotion: reduceMotion
+                        ) {
+                            navigationPath.append(item)
+                        }
+                    },
+                    isActiveTab: true,
+                    isBootstrapReady: isBootstrapReady
                 )
-                .opacity(activeSection == .popular ? 1 : 0)
-                .allowsHitTesting(activeSection == .popular)
-                .zIndex(activeSection == .popular ? 1 : 0)
-            }
-
-            if mountedSections.contains(.partitions) {
+            case .partitions:
                 PartitionsScreen(
                     viewModel: partitionsViewModel,
                     onOpenUserSpace: { route in
                         navigationPath.append(route)
                     },
-                    isActiveTab: activeSection == .partitions
+                    isActiveTab: true
                 )
-                .opacity(activeSection == .partitions ? 1 : 0)
-                .allowsHitTesting(activeSection == .partitions)
-                .zIndex(activeSection == .partitions ? 1 : 0)
-            }
-
-            if mountedSections.contains(.pgc) {
+            case .pgc:
                 PgcFeedScreen(
                     viewModel: pgcViewModel,
                     userMid: currentMid,
                     onRequestLogin: { authViewModel.openLoginSheet() },
-                    isActiveTab: activeSection == .pgc
+                    isActiveTab: true
                 )
-                .opacity(activeSection == .pgc ? 1 : 0)
-                .allowsHitTesting(activeSection == .pgc)
-                .zIndex(activeSection == .pgc ? 1 : 0)
-            }
-
-            if mountedSections.contains(.live) {
+            case .live:
                 LiveFeedScreen(
                     viewModel: liveViewModel,
-                    isActiveTab: activeSection == .live
+                    isActiveTab: true
                 )
-                .opacity(activeSection == .live ? 1 : 0)
-                .allowsHitTesting(activeSection == .live)
-                .zIndex(activeSection == .live ? 1 : 0)
-            }
-
-            if mountedSections.contains(.search) {
+            case .search:
                 SearchScreen(viewModel: searchViewModel)
-                    .opacity(activeSection == .search ? 1 : 0)
-                    .allowsHitTesting(activeSection == .search)
-                    .zIndex(activeSection == .search ? 1 : 0)
-            }
-
-            if mountedSections.contains(.dynamic) {
+            case .dynamic:
                 DynamicFeedScreen(
                     viewModel: dynamicViewModel,
                     isLoggedIn: isLoggedIn,
+                    currentUserMid: currentMid ?? 0,
+                    currentUserFace: authViewModel.currentUser?.face ?? "",
                     onRequestLogin: { authViewModel.openLoginSheet() },
-                    isActiveTab: activeSection == .dynamic
+                    isActiveTab: true
                 )
-                .opacity(activeSection == .dynamic ? 1 : 0)
-                .allowsHitTesting(activeSection == .dynamic)
-                .zIndex(activeSection == .dynamic ? 1 : 0)
-            }
-
-            if mountedSections.contains(.messages) {
+            case .messages:
                 MessagesScreen(
                     viewModel: messagesViewModel,
                     currentUserMid: currentMid ?? 0,
                     isLoggedIn: isLoggedIn,
                     onRequestLogin: { authViewModel.openLoginSheet() },
-                    isActiveTab: activeSection == .messages,
+                    isActiveTab: true,
                     hideLikedTab: settings.hideLikedMessages
                 )
-                .opacity(activeSection == .messages ? 1 : 0)
-                .allowsHitTesting(activeSection == .messages)
-                .zIndex(activeSection == .messages ? 1 : 0)
-            }
-
-            if mountedSections.contains(.history) {
+            case .history:
                 HistoryScreen(
                     viewModel: historyViewModel,
                     isLoggedIn: isLoggedIn,
                     onRequestLogin: { authViewModel.openLoginSheet() },
-                    isActiveTab: activeSection == .history
+                    isActiveTab: true
                 )
-                .opacity(activeSection == .history ? 1 : 0)
-                .allowsHitTesting(activeSection == .history)
-                .zIndex(activeSection == .history ? 1 : 0)
-            }
-
-            if mountedSections.contains(.watchLater) {
+            case .watchLater:
                 WatchLaterScreen(
                     viewModel: watchLaterViewModel,
                     isLoggedIn: isLoggedIn,
                     onRequestLogin: { authViewModel.openLoginSheet() },
-                    isActiveTab: activeSection == .watchLater
+                    isActiveTab: true
                 )
-                .opacity(activeSection == .watchLater ? 1 : 0)
-                .allowsHitTesting(activeSection == .watchLater)
-                .zIndex(activeSection == .watchLater ? 1 : 0)
-            }
-
-            if mountedSections.contains(.favorites) {
+            case .favorites:
                 FavoritesScreen(
                     viewModel: favoritesViewModel,
                     userMid: currentMid,
                     onRequestLogin: { authViewModel.openLoginSheet() },
-                    isActiveTab: activeSection == .favorites
+                    isActiveTab: true
                 )
-                .opacity(activeSection == .favorites ? 1 : 0)
-                .allowsHitTesting(activeSection == .favorites)
-                .zIndex(activeSection == .favorites ? 1 : 0)
-            }
-
-            if mountedSections.contains(.downloads) {
+            case .downloads:
                 DownloadsScreen(client: client)
-                    .opacity(activeSection == .downloads ? 1 : 0)
-                    .allowsHitTesting(activeSection == .downloads)
-                    .zIndex(activeSection == .downloads ? 1 : 0)
-            }
-
-            if mountedSections.contains(.account) {
+            case .account:
                 AccountCenterScreen(
                     viewModel: accountCenterViewModel,
                     userMid: currentMid,
                     currentUser: authViewModel.currentUser,
                     onRequestLogin: { authViewModel.openLoginSheet() },
-                    isActiveTab: activeSection == .account
+                    onRequestLoginForRole: { targetRole, onComplete in
+                        authViewModel.openLoginSheet(for: targetRole) { loggedRole, _ in
+                            onComplete()
+                            if loggedRole == .main {
+                                Task { await authViewModel.loadSavedSession() }
+                            } else if loggedRole == .recommend {
+                                Task { await recommendedViewModel.refresh() }
+                            }
+                        }
+                    },
+                    onAccountRoleChanged: { changedRole in
+                        if changedRole == nil || changedRole == .main {
+                            Task { await authViewModel.loadSavedSession() }
+                        }
+                        if changedRole == nil || changedRole == .recommend || changedRole == .main {
+                            Task { await recommendedViewModel.refresh() }
+                        }
+                    },
+                    isActiveTab: true
                 )
-                .opacity(activeSection == .account ? 1 : 0)
-                .allowsHitTesting(activeSection == .account)
-                .zIndex(activeSection == .account ? 1 : 0)
             }
         }
         .navigationTitle(activeSection.rawValue)
@@ -897,63 +1054,105 @@ private struct ContentView: View {
 
 private struct SidebarAccountFooter: View {
     let viewModel: AuthSessionViewModel
+    var compact: Bool = false
+    var onOpenAccountCenter: () -> Void = {}
     @State private var isHovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+        VStack(alignment: compact ? .center : .leading, spacing: BiliSpacing.sm) {
             if let user = viewModel.currentUser, user.isLogin {
-                HStack(spacing: BiliSpacing.sm) {
-                    BiliAvatarView(urlString: user.face, size: 32)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text(user.uname.isEmpty ? "已登录账号" : user.uname)
-                                .biliFont(.rowTitle)
-                                .fontWeight(.semibold)
-                                .lineLimit(1)
-                            if user.vipStatus > 0 {
-                                Text("大会员")
-                                    .biliFont(.badge)
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background(BiliPalette.biliPink, in: Capsule())
+                if compact {
+                    Button(action: onOpenAccountCenter) {
+                        BiliAvatarView(urlString: user.face, size: 32)
+                            .padding(6)
+                            .background(
+                                isHovered ? BiliPalette.subtleFillHover : BiliPalette.subtleFill,
+                                in: Circle()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isHovered = $0 }
+                    .help("\(user.uname.isEmpty ? "已登录账号" : user.uname) (UID \(user.mid)) · 点击进入账号中心，右键退出登录")
+                    .contextMenu {
+                        Button("打开账号中心") {
+                            onOpenAccountCenter()
+                        }
+                        Divider()
+                        Button("退出登录", role: .destructive) {
+                            Task { await viewModel.logout() }
+                        }
+                        .disabled(viewModel.isLoggingOut)
+                    }
+                } else {
+                    HStack(spacing: BiliSpacing.sm) {
+                        Button(action: onOpenAccountCenter) {
+                            HStack(spacing: BiliSpacing.sm) {
+                                BiliAvatarView(urlString: user.face, size: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 4) {
+                                        Text(user.uname.isEmpty ? "已登录账号" : user.uname)
+                                            .biliFont(.rowTitle)
+                                            .fontWeight(.semibold)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if user.vipStatus > 0 {
+                                            Text("大会员")
+                                                .biliFont(.badge)
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1.5)
+                                                .background(BiliPalette.biliPink, in: Capsule())
+                                        }
+                                    }
+                                    Text("UID \(String(user.mid))")
+                                        .biliFont(.metric)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("进入账号中心")
+
+                        Button("退出") {
+                            Task {
+                                await viewModel.logout()
                             }
                         }
-                        Text("UID \(String(user.mid))")
-                            .biliFont(.metric)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        .buttonStyle(.borderless)
+                        .biliFont(.meta)
+                        .foregroundStyle(.secondary)
+                        .disabled(viewModel.isLoggingOut)
                     }
-                    Spacer(minLength: 0)
-                    Button("退出") {
-                        Task {
-                            await viewModel.logout()
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                    .biliFont(.meta)
-                    .foregroundStyle(.secondary)
-                    .disabled(viewModel.isLoggingOut)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        isHovered ? BiliPalette.subtleFillHover : BiliPalette.subtleFill,
+                        in: RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous)
+                    )
+                    .onHover { isHovered = $0 }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    isHovered ? BiliPalette.subtleFillHover : BiliPalette.subtleFill,
-                    in: RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous)
-                )
-                .onHover { isHovered = $0 }
             } else {
                 Button {
                     viewModel.openLoginSheet()
                 } label: {
-                    Label("登录账号", systemImage: "person.crop.circle.badge.plus")
-                        .biliFont(.controlLabel)
-                        .frame(maxWidth: .infinity)
+                    if compact {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .font(.system(size: 16, weight: .medium))
+                            .frame(width: 34, height: 34)
+                    } else {
+                        Label("登录账号", systemImage: "person.crop.circle.badge.plus")
+                            .biliFont(.controlLabel)
+                            .frame(maxWidth: .infinity)
+                    }
                 }
                 .biliGlassButton(prominent: true)
+                .help("登录账号")
             }
         }
-        .padding(.horizontal, BiliSpacing.md)
+        .padding(.horizontal, compact ? 8 : BiliSpacing.md)
         .padding(.bottom, BiliSpacing.md)
         .biliActiveWindowOpacity()
     }
