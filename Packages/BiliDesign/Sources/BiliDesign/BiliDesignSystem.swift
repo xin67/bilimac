@@ -840,6 +840,9 @@ private final class BiliHideScrollbarsProbeNSView: NSView {
     }
 
     private func applyHiddenState(to scrollView: NSScrollView) {
+        if scrollView.accessibilityIdentifier() != BiliOverlayScrollerEnforcer.permanentlyHiddenIdentifier {
+            scrollView.setAccessibilityIdentifier(BiliOverlayScrollerEnforcer.permanentlyHiddenIdentifier)
+        }
         if scrollView.scrollerStyle != .overlay {
             scrollView.scrollerStyle = .overlay
         }
@@ -874,5 +877,107 @@ private final class BiliHideScrollbarsProbeNSView: NSView {
             cursor = view.superview
         }
         return nil
+    }
+}
+
+/// Global overlay-scroller enforcer: ensures every non-permanently-hidden `NSScrollView`
+/// across BiliMac uses `.overlay` + `autohidesScrollers = true` (hidden when idle, visible
+/// only while actively scrolling), while strictly preserving scroll views permanently hidden
+/// by `.biliHideEnclosingScrollbars()`.
+@MainActor
+public enum BiliOverlayScrollerEnforcer {
+    public static let permanentlyHiddenIdentifier = "bili.permanentlyHiddenScrollbars"
+    private static var isInstalled = false
+    private static var observers: [NSObjectProtocol] = []
+
+    public static func install() {
+        UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars")
+        guard !isInstalled else { return }
+        isInstalled = true
+
+        let nc = NotificationCenter.default
+        let keyObs = nc.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let window = notification.object as? NSWindow else { return }
+            MainActor.assumeIsolated {
+                enforce(in: window)
+            }
+        }
+        let scrollStartObs = nc.addObserver(
+            forName: NSScrollView.willStartLiveScrollNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let sv = notification.object as? NSScrollView else { return }
+            MainActor.assumeIsolated {
+                enforceSingle(sv)
+            }
+        }
+        let scrollEndObs = nc.addObserver(
+            forName: NSScrollView.didEndLiveScrollNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let sv = notification.object as? NSScrollView else { return }
+            MainActor.assumeIsolated {
+                enforceSingle(sv)
+            }
+        }
+        let styleObs = nc.addObserver(
+            forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                enforceAllWindows()
+            }
+        }
+        observers = [keyObs, scrollStartObs, scrollEndObs, styleObs]
+        enforceAllWindows()
+    }
+
+    public static func enforceAllWindows() {
+        for window in NSApp.windows {
+            enforce(in: window)
+        }
+    }
+
+    public static func enforce(in window: NSWindow) {
+        guard let root = window.contentView else { return }
+        enforceTree(in: root)
+    }
+
+    private static func enforceTree(in view: NSView) {
+        if let sv = view as? NSScrollView {
+            enforceSingle(sv)
+        }
+        for subview in view.subviews {
+            enforceTree(in: subview)
+        }
+    }
+
+    private static func enforceSingle(_ scrollView: NSScrollView) {
+        if scrollView.accessibilityIdentifier() == permanentlyHiddenIdentifier {
+            if scrollView.hasVerticalScroller { scrollView.hasVerticalScroller = false }
+            if scrollView.hasHorizontalScroller { scrollView.hasHorizontalScroller = false }
+            if let v = scrollView.verticalScroller {
+                if !v.isHidden { v.isHidden = true }
+                if v.alphaValue != 0 { v.alphaValue = 0 }
+            }
+            if let h = scrollView.horizontalScroller {
+                if !h.isHidden { h.isHidden = true }
+                if h.alphaValue != 0 { h.alphaValue = 0 }
+            }
+            return
+        }
+        if scrollView.scrollerStyle != .overlay {
+            scrollView.scrollerStyle = .overlay
+        }
+        if !scrollView.autohidesScrollers {
+            scrollView.autohidesScrollers = true
+        }
     }
 }

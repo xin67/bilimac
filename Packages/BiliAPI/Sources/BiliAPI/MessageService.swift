@@ -123,6 +123,7 @@ private struct WhisperSessionsPayload: Decodable, Sendable {
 private struct WhisperMessagesPayload: Decodable, Sendable {
     struct MsgRaw: Decodable, Sendable {
         let msgKey: Int64?
+        let msgSeqno: Int64?
         let senderUid: Int64?
         let receiverId: Int64?
         let msgType: Int?
@@ -131,6 +132,7 @@ private struct WhisperMessagesPayload: Decodable, Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case msgKey = "msg_key"
+            case msgSeqno = "msg_seqno"
             case senderUid = "sender_uid"
             case receiverId = "receiver_id"
             case msgType = "msg_type"
@@ -308,6 +310,7 @@ public struct MessageService: Sendable {
                 guard let key = raw.msgKey else { return nil }
                 return WhisperMessage(
                     msgKey: key,
+                    msgSeqno: raw.msgSeqno ?? 0,
                     senderUid: raw.senderUid ?? 0,
                     receiverId: raw.receiverId ?? 0,
                     msgType: raw.msgType ?? 1,
@@ -389,6 +392,9 @@ public struct MessageService: Sendable {
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if let text = obj["content"] as? String, !text.isEmpty {
                 return text
+            }
+            if let times = obj["times"] as? NSNumber, times.intValue == 0 {
+                return "[内容已失效]"
             }
             if let title = obj["title"] as? String, !title.isEmpty {
                 return "[\(title)]"

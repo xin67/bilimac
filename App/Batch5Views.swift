@@ -382,6 +382,13 @@ struct LiveExtrasSheetView: View {
                             }
                             .controlSize(.small)
                         }
+                        Button(role: .destructive) {
+                            Task { await deleteMedal(medal) }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("删除该粉丝勋章")
                     }
                 }
             }
@@ -446,6 +453,17 @@ struct LiveExtrasSheetView: View {
             await loadMedals()
         } catch {
             statusMessage = "取消佩戴失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func deleteMedal(_ medal: LiveFansMedalItem) async {
+        do {
+            let service = LiveRoomExtrasService(client: client)
+            try await service.deleteMedal(medalId: medal.medalId)
+            statusMessage = "已删除「\(medal.medalName)」"
+            await loadMedals()
+        } catch {
+            statusMessage = "删除失败：\(error.localizedDescription)"
         }
     }
 }

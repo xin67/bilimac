@@ -108,6 +108,7 @@ private struct VideoDetailPayload: Decodable, Sendable {
     let stat: VideoStat?
     let pages: [VideoPage]?
     let ugcSeason: VideoUgcSeasonPayload?
+    let staff: [VideoStaffMember]?
 
     private enum CodingKeys: String, CodingKey {
         case bvid
@@ -122,6 +123,7 @@ private struct VideoDetailPayload: Decodable, Sendable {
         case stat
         case pages
         case ugcSeason = "ugc_season"
+        case staff
     }
 }
 
@@ -147,6 +149,7 @@ private struct PlayURLPayload: Decodable, Sendable {
         let codecs: String
         let width: Int
         let height: Int
+        let frameRate: String
         let segmentBase: DashSegmentBase?
 
         private enum CodingKeys: String, CodingKey {
@@ -161,6 +164,8 @@ private struct PlayURLPayload: Decodable, Sendable {
             case codecs
             case width
             case height
+            case frameRate
+            case frame_rate
             case SegmentBase
             case segment_base
         }
@@ -187,6 +192,11 @@ private struct PlayURLPayload: Decodable, Sendable {
             self.codecs = try container.decodeIfPresent(String.self, forKey: .codecs) ?? ""
             self.width = try container.decodeIfPresent(Int.self, forKey: .width) ?? 0
             self.height = try container.decodeIfPresent(Int.self, forKey: .height) ?? 0
+            if let fps = try container.decodeIfPresent(String.self, forKey: .frameRate) {
+                self.frameRate = fps
+            } else {
+                self.frameRate = try container.decodeIfPresent(String.self, forKey: .frame_rate) ?? ""
+            }
             if let seg = try container.decodeIfPresent(DashSegmentBase.self, forKey: .SegmentBase) {
                 self.segmentBase = seg
             } else {
@@ -204,6 +214,7 @@ private struct PlayURLPayload: Decodable, Sendable {
                 codecs: codecs,
                 width: width,
                 height: height,
+                frameRate: frameRate,
                 segmentBase: segmentBase
             )
         }
@@ -493,27 +504,38 @@ public struct VideoService: Sendable {
             owner: owner,
             stat: payload.stat ?? VideoStat(),
             pages: payload.pages ?? [],
-            ugcSeason: payload.ugcSeason?.toModel(fallbackOwner: owner)
+            ugcSeason: payload.ugcSeason?.toModel(fallbackOwner: owner),
+            staff: payload.staff ?? []
         )
     }
 
-    public func fetchDetail(bvid: String) async throws -> VideoDetail {
+    public func fetchDetail(bvid: String, aid: Int64 = 0) async throws -> VideoDetail {
         guard let url = URL(string: "\(BiliHost.api)/x/web-interface/wbi/view") else {
             throw BiliAPIError.invalidURL
+        }
+
+        let resolvedBvid = BiliIdConverter.resolveBvid(bvid: bvid, aid: aid)
+        var queryItems: [SignedQueryItem] = []
+        if !resolvedBvid.isEmpty {
+            queryItems.append(SignedQueryItem(name: "bvid", value: resolvedBvid))
+        } else if aid > 0 {
+            queryItems.append(SignedQueryItem(name: "aid", value: String(aid)))
         }
 
         let payload: VideoDetailPayload = try await client.request(
             url: url,
             method: .get,
-            queryItems: [SignedQueryItem(name: "bvid", value: bvid)],
+            queryItems: queryItems,
             role: .heartbeat,
             signing: .wbi
         )
 
         let owner = payload.owner ?? VideoOwner()
+        let finalAid = payload.aid ?? aid
+        let finalBvid = BiliIdConverter.resolveBvid(bvid: payload.bvid ?? resolvedBvid, aid: finalAid)
         return VideoDetail(
-            bvid: payload.bvid ?? bvid,
-            aid: payload.aid ?? 0,
+            bvid: finalBvid,
+            aid: finalAid,
             cid: payload.cid ?? payload.pages?.first?.cid ?? 0,
             title: payload.title ?? "",
             desc: payload.desc ?? "",
@@ -523,26 +545,32 @@ public struct VideoService: Sendable {
             owner: owner,
             stat: payload.stat ?? VideoStat(),
             pages: payload.pages ?? [],
-            ugcSeason: payload.ugcSeason?.toModel(fallbackOwner: owner)
+            ugcSeason: payload.ugcSeason?.toModel(fallbackOwner: owner),
+            staff: payload.staff ?? []
         )
     }
 
-    public func fetchRelated(bvid: String) async throws -> [VideoCardItem] {
+    public func fetchRelated(bvid: String, aid: Int64 = 0) async throws -> [VideoCardItem] {
         guard let url = URL(string: "\(BiliHost.api)/x/web-interface/archive/related") else {
             throw BiliAPIError.invalidURL
         }
 
+        let resolvedBvid = BiliIdConverter.resolveBvid(bvid: bvid, aid: aid)
+        let queryItems: [SignedQueryItem] = !resolvedBvid.isEmpty
+            ? [SignedQueryItem(name: "bvid", value: resolvedBvid)]
+            : (aid > 0 ? [SignedQueryItem(name: "aid", value: String(aid))] : [])
+
         let payload: [RelatedVideoPayload] = try await client.request(
             url: url,
             method: .get,
-            queryItems: [SignedQueryItem(name: "bvid", value: bvid)],
+            queryItems: queryItems,
             role: .recommend,
             signing: .none
         )
 
         return payload.compactMap { item -> VideoCardItem? in
             let aid = item.aid ?? 0
-            let itemBvid = item.bvid ?? ""
+            let itemBvid = BiliIdConverter.resolveBvid(bvid: item.bvid ?? "", aid: aid)
             guard !itemBvid.isEmpty || aid > 0 else { return nil }
             return VideoCardItem(
                 bvid: itemBvid,
@@ -564,8 +592,10 @@ public struct VideoService: Sendable {
         qn: Int = 80,
         tryLook: Bool = true,
         epId: Int64 = 0,
-        seasonId: Int64 = 0
+        seasonId: Int64 = 0,
+        aid: Int64 = 0
     ) async throws -> PlayStreamInfo {
+        let resolvedBvid = BiliIdConverter.resolveBvid(bvid: bvid, aid: aid)
         if epId > 0 {
             do {
                 return try await fetchPgcPlayURL(
@@ -576,14 +606,15 @@ public struct VideoService: Sendable {
                     tryLook: tryLook
                 )
             } catch {
-                if bvid.isEmpty {
+                if resolvedBvid.isEmpty && aid <= 0 {
                     throw error
                 }
             }
         }
 
         return try await fetchUgcPlayURL(
-            bvid: bvid,
+            bvid: resolvedBvid,
+            aid: aid,
             cid: cid,
             qn: qn,
             tryLook: tryLook
@@ -592,6 +623,7 @@ public struct VideoService: Sendable {
 
     private func fetchUgcPlayURL(
         bvid: String,
+        aid: Int64 = 0,
         cid: Int64,
         qn: Int,
         tryLook: Bool
@@ -600,8 +632,16 @@ public struct VideoService: Sendable {
             throw BiliAPIError.invalidURL
         }
 
-        var queryItems = [
-            SignedQueryItem(name: "bvid", value: bvid),
+        let resolvedBvid = BiliIdConverter.resolveBvid(bvid: bvid, aid: aid)
+        let resolvedAid = BiliIdConverter.resolveAid(bvid: resolvedBvid, aid: aid)
+        var queryItems: [SignedQueryItem] = []
+        if resolvedAid > 0 {
+            queryItems.append(SignedQueryItem(name: "avid", value: String(resolvedAid)))
+        }
+        if !resolvedBvid.isEmpty {
+            queryItems.append(SignedQueryItem(name: "bvid", value: resolvedBvid))
+        }
+        queryItems.append(contentsOf: [
             SignedQueryItem(name: "cid", value: String(cid)),
             SignedQueryItem(name: "qn", value: String(qn)),
             SignedQueryItem(name: "fnval", value: "4048"),
@@ -610,7 +650,8 @@ public struct VideoService: Sendable {
             SignedQueryItem(name: "gaia_source", value: "pre-load"),
             SignedQueryItem(name: "isGaiaAvoided", value: "true"),
             SignedQueryItem(name: "web_location", value: "1315873"),
-        ] + Self.dmImgQueryItems()
+        ])
+        queryItems.append(contentsOf: Self.dmImgQueryItems())
 
         let isLoggedIn = try await client.router.hasLoggedInCredentials(for: .video)
         if !isLoggedIn && tryLook {

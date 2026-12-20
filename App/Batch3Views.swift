@@ -21,7 +21,11 @@ struct RichDynamicComposerSheetView: View {
 
     @State private var mentionQuery = ""
     @State private var mentionResults: [MentionCandidateUser] = []
+    @State private var selectedMentions: [MentionCandidateUser] = []
     @State private var showMentionPicker = false
+    @State private var showEmotePicker = false
+    @State private var emotePackages: [ReplyEmotePackage] = []
+    @State private var isLoadingEmotes = false
 
     @State private var attachMode = 0 // 0: 无, 1: 投票, 2: 预约
     @State private var voteTitle = ""
@@ -70,7 +74,7 @@ struct RichDynamicComposerSheetView: View {
                 }
             }
 
-            // 工具栏：加图 / 选话题 / @提及
+            // 工具栏：加图 / 表情 / 选话题 / @提及
             HStack(spacing: BiliSpacing.sm) {
                 Button {
                     pickAndUploadImages()
@@ -83,6 +87,28 @@ struct RichDynamicComposerSheetView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(isUploadingPic || uploadedPics.count >= 9)
+
+                Button {
+                    showEmotePicker.toggle()
+                    if showEmotePicker && emotePackages.isEmpty {
+                        Task {
+                            isLoadingEmotes = true
+                            emotePackages = (try? await ReplyService(client: service.client).fetchReplyEmotePackages()) ?? []
+                            isLoadingEmotes = false
+                        }
+                    }
+                } label: {
+                    Label("表情", systemImage: "face.smiling")
+                }
+                .buttonStyle(.bordered)
+                .popover(isPresented: $showEmotePicker, arrowEdge: .bottom) {
+                    ReplyEmotePopoverView(
+                        packages: emotePackages.isEmpty ? ReplyEmotePackage.builtInDefaultPackages : emotePackages
+                    ) { token in
+                        text += token
+                        showEmotePicker = false
+                    }
+                }
 
                 Button {
                     showTopicPicker.toggle()
@@ -140,6 +166,9 @@ struct RichDynamicComposerSheetView: View {
                             ForEach(mentionResults.prefix(10)) { user in
                                 Button("@\(user.name)") {
                                     text += "@\(user.name) "
+                                    if !selectedMentions.contains(where: { $0.mid == user.mid }) {
+                                        selectedMentions.append(user)
+                                    }
                                     showMentionPicker = false
                                 }
                                 .buttonStyle(.bordered)
@@ -259,7 +288,8 @@ struct RichDynamicComposerSheetView: View {
                 topic: selectedTopic,
                 voteId: voteId,
                 reserveId: reserveId,
-                publishTimeUnix: enableScheduledPublish ? Int64(scheduledDate.timeIntervalSince1970) : nil
+                publishTimeUnix: enableScheduledPublish ? Int64(scheduledDate.timeIntervalSince1970) : nil,
+                mentions: selectedMentions
             )
             onPublished(dynId)
             dismiss()
@@ -274,17 +304,29 @@ struct RichDynamicComposerSheetView: View {
 struct TopicPlazaSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let service: DynamicAdvancedService
+    var initialTopic: DynamicTopicItem? = nil
 
     @State private var topics: [DynamicTopicItem] = []
     @State private var keyword = ""
     @State private var selectedTopic: DynamicTopicItem?
+    @State private var topicFeedItems: [DynamicFeedItem] = []
     @State private var isLoading = false
+    @State private var isLoadingFeed = false
 
     var body: some View {
         VStack(spacing: BiliSpacing.md) {
-            BiliSheetHeader(title: "话题广场", onClose: { dismiss() })
+            BiliSheetHeader(title: selectedTopic.map { "#\($0.name)" } ?? "话题广场", onClose: { dismiss() })
 
             HStack {
+                if selectedTopic != nil {
+                    Button {
+                        selectedTopic = nil
+                        topicFeedItems = []
+                    } label: {
+                        Label("返回", systemImage: "chevron.left")
+                    }
+                    .buttonStyle(.bordered)
+                }
                 TextField("搜索感兴趣的话题…", text: $keyword)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { Task { await search() } }
@@ -292,15 +334,81 @@ struct TopicPlazaSheetView: View {
                     .buttonStyle(.borderedProminent)
             }
 
-            if isLoading && topics.isEmpty {
+            if let detail = selectedTopic {
+                VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("#\(detail.name)").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if detail.viewCount > 0 || detail.discussCount > 0 {
+                                Text("浏览 \(detail.viewCount) · 讨论 \(detail.discussCount)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        if !detail.description.isEmpty {
+                            Text(detail.description).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .biliCardSurface(cornerRadius: BiliRadius.thumb)
+
+                    if isLoadingFeed {
+                        ProgressView("加载话题动态中…")
+                            .frame(maxWidth: .infinity, minHeight: 260)
+                    } else if topicFeedItems.isEmpty {
+                        ContentUnavailableView("暂无话题动态", systemImage: "text.bubble")
+                            .frame(maxWidth: .infinity, minHeight: 260)
+                    } else {
+                        List(topicFeedItems) { item in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    BiliAvatarView(urlString: item.author.face, size: 24)
+                                    Text(item.author.name)
+                                        .font(.caption.weight(.semibold))
+                                    Spacer()
+                                    if !item.author.pubTime.isEmpty {
+                                        Text(item.author.pubTime)
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                if !item.text.isEmpty {
+                                    Text(item.text)
+                                        .font(.subheadline)
+                                        .lineLimit(4)
+                                }
+                                if let video = item.video {
+                                    HStack(spacing: 8) {
+                                        BiliCachedImage(urlString: video.pic)
+                                            .frame(width: 84, height: 48)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                        Text(video.title)
+                                            .font(.caption)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                HStack(spacing: 14) {
+                                    Label("\(item.likeCount)", systemImage: "hand.thumbsup")
+                                    Label("\(item.commentCount)", systemImage: "bubble.right")
+                                    Label("\(item.forwardCount)", systemImage: "arrowshape.turn.up.right")
+                                }
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .frame(minHeight: 260)
+                    }
+                }
+            } else if isLoading && topics.isEmpty {
                 ProgressView("加载话题中…")
-                    .frame(maxWidth: .infinity, minHeight: 240)
+                    .frame(maxWidth: .infinity, minHeight: 280)
             } else {
                 List(topics) { topic in
                     Button {
-                        Task {
-                            selectedTopic = (try? await service.fetchTopicDetail(topicId: topic.id)) ?? topic
-                        }
+                        Task { await selectTopic(topic) }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("#\(topic.name)")
@@ -321,22 +429,28 @@ struct TopicPlazaSheetView: View {
                 }
                 .frame(minHeight: 280)
             }
-
-            if let detail = selectedTopic {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("已选话题：#\(detail.name)").font(.subheadline.weight(.semibold))
-                    if !detail.description.isEmpty {
-                        Text(detail.description).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .biliCardSurface(cornerRadius: BiliRadius.thumb)
-            }
         }
         .padding(BiliSpacing.lg)
-        .frame(width: 500, height: 480)
-        .task { await loadRecommend() }
+        .frame(width: 560, height: 540)
+        .task {
+            if let initialTopic {
+                await selectTopic(initialTopic)
+            } else {
+                await loadRecommend()
+            }
+        }
+    }
+
+    private func selectTopic(_ topic: DynamicTopicItem) async {
+        selectedTopic = topic
+        isLoadingFeed = true
+        defer { isLoadingFeed = false }
+        async let detailTask = try? await service.fetchTopicDetail(topicId: topic.id)
+        async let feedTask = try? await DynamicService(client: service.client).fetchTopicFeed(topicId: topic.id)
+        if let detail = await detailTask {
+            selectedTopic = detail
+        }
+        topicFeedItems = (await feedTask)?.items ?? []
     }
 
     private func loadRecommend() async {
@@ -348,6 +462,8 @@ struct TopicPlazaSheetView: View {
     private func search() async {
         isLoading = true
         defer { isLoading = false }
+        selectedTopic = nil
+        topicFeedItems = []
         topics = (try? await service.searchPublishTopics(keyword: keyword)) ?? []
     }
 }

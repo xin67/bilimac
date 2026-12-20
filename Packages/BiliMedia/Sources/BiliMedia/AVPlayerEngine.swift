@@ -55,6 +55,8 @@ public final class AVPlayerEngine: PlaybackEngine {
     private var timeControlObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var failedToEndObserver: NSObjectProtocol?
+    private var desiredPlaying: Bool = false
+    private var pendingStartTime: Double = 0
 
     public init(byteFetcher: any MediaByteFetching = URLSessionMediaByteFetcher()) {
         self.byteFetcher = byteFetcher
@@ -66,6 +68,7 @@ public final class AVPlayerEngine: PlaybackEngine {
     public func load(_ source: MediaPlaybackSource) async throws {
         shutdown()
         state = .loading
+        pendingStartTime = max(0, source.startTime)
 
         do {
             let playerItem: AVPlayerItem
@@ -93,31 +96,49 @@ public final class AVPlayerEngine: PlaybackEngine {
                 playerItem = AVPlayerItem(asset: asset)
             }
 
+            playerItem.preferredForwardBufferDuration = 20.0
+            playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+
             installObservers(for: playerItem)
+            player.automaticallyWaitsToMinimizeStalling = true
             player.replaceCurrentItem(with: playerItem)
             player.volume = volume
             player.isMuted = isMuted
 
-            if source.startTime > 0 {
-                _ = await seek(to: source.startTime)
+            if pendingStartTime > 0 && playerItem.status == .readyToPlay {
+                let target = pendingStartTime
+                pendingStartTime = 0
+                _ = await seek(to: target)
             }
         } catch {
             dashBridge?.close()
             dashBridge = nil
+            pendingStartTime = 0
             state = .failed(error.localizedDescription)
             throw error
         }
     }
 
     public func play() {
-        guard player.currentItem != nil else { return }
-        player.playImmediately(atRate: rate)
-        state = .playing
+        guard let item = player.currentItem else { return }
+        desiredPlaying = true
+        if item.status == .readyToPlay && pendingStartTime <= 0 {
+            player.play()
+            player.rate = rate
+            state = .playing
+        } else {
+            // Item is still preparing or waiting to seek to startTime;
+            // request playback now and re-assert once `.readyToPlay` fires.
+            player.play()
+            player.rate = rate
+            state = .loading
+        }
     }
 
     public func pause() {
+        desiredPlaying = false
         player.pause()
-        if state == .playing || state == .ready {
+        if state == .playing || state == .ready || state == .loading {
             state = .paused
         }
     }
@@ -165,6 +186,8 @@ public final class AVPlayerEngine: PlaybackEngine {
         dashBridge?.close()
         dashBridge = nil
 
+        desiredPlaying = false
+        pendingStartTime = 0
         state = .idle
         currentTime = 0
         duration = 0
@@ -191,7 +214,26 @@ public final class AVPlayerEngine: PlaybackEngine {
                 guard let self else { return }
                 switch itemStatus {
                 case .readyToPlay:
-                    if self.state == .loading || self.state == .idle {
+                    if self.pendingStartTime > 0 {
+                        let target = self.pendingStartTime
+                        self.pendingStartTime = 0
+                        let shouldPlay = self.desiredPlaying
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            _ = await self.seek(to: target)
+                            if shouldPlay && self.desiredPlaying {
+                                self.player.play()
+                                self.player.rate = self.rate
+                                self.state = .playing
+                            } else if self.state == .loading || self.state == .idle {
+                                self.state = .ready
+                            }
+                        }
+                    } else if self.desiredPlaying {
+                        self.player.play()
+                        self.player.rate = self.rate
+                        self.state = .playing
+                    } else if self.state == .loading || self.state == .idle {
                         self.state = .ready
                     }
                 case .failed:
@@ -245,7 +287,13 @@ public final class AVPlayerEngine: PlaybackEngine {
                 case .playing:
                     self.state = .playing
                 case .paused:
+                    // Ignore transient `.paused` notifications while the item is still preparing or seeking
+                    // to `pendingStartTime` with `desiredPlaying == true`.
+                    if self.desiredPlaying && (self.player.currentItem?.status != .readyToPlay || self.pendingStartTime > 0) {
+                        return
+                    }
                     if self.state == .playing {
+                        self.desiredPlaying = false
                         self.state = .paused
                     }
                 case .waitingToPlayAtSpecifiedRate:

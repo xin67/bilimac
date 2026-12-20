@@ -209,6 +209,7 @@ final class VideoDetailViewModel {
     var sleepTimerRemainingText: String?
     var loadedDanmakuSnapshot: [DanmakuEntry] = []
     var selectedDanmaku: SelectedDanmakuState? = nil
+    var likedDanmakuIDs: Set<Int64> = []
 
     var resumedFromSeconds: Double?
     var isPresentingCoinSheet = false
@@ -224,6 +225,8 @@ final class VideoDetailViewModel {
     var isPresentingSubtitleSettings = false
     var isPresentingPlaybackInfo = false
     var isPresentingPlayURLSheet = false
+    var isPresentingNotesSheet = false
+    var isPresentingCoverPreview = false
     var onlineWatchingInfo: OnlineWatchingInfo? = nil
     var videoArgueInfo: VideoArgueInfo? = nil
     var interactiveEdgeInfo: InteractiveEdgeInfo? = nil
@@ -238,15 +241,29 @@ final class VideoDetailViewModel {
     var subtitleTracks: [SubtitleTrack] = []
     var selectedSubtitleTrack: SubtitleTrack?
     var subtitleCues: [SubtitleCue] = []
+    var secondarySubtitleTrack: SubtitleTrack?
+    var secondarySubtitleCues: [SubtitleCue] = []
     var viewPoints: [VideoViewPoint] = []
     var aiConclusion: VideoAIConclusion?
     var isLoadingAIConclusion = false
     var aiConclusionError: String?
     var danmakuDraftText = ""
+    var danmakuSendMode: Int = 1
+    var danmakuSendFontSize: Int = 25
+    var danmakuSendColorRGB: UInt32 = 0xFFFFFF
+    var danmakuSendColorful: Bool = false
     var isSendingDanmaku = false
+    var isSeasonSubscribed: Bool = false
+    var isUpdatingSeasonSub: Bool = false
+    var coinAnimationTrigger: Int = 0
+    var tripleAnimationTrigger: Int = 0
     var isAudioOnlyMode = false
     var isFloatingWindow = false
-    var isVideoAspectFill = false
+    var videoAspectMode: VideoAspectMode = .contain
+    var isVideoAspectFill: Bool { videoAspectMode == .cover }
+    var videoBrightness: Double = 0.0
+    var isTemporarySpeedBoostActive = false
+    private var rateBeforeSpeedBoost: Float?
 
     var sponsorSegments: [SponsorSegment] = []
     var pendingManualSponsorSegment: SponsorSegment?
@@ -287,9 +304,11 @@ final class VideoDetailViewModel {
     private var lastHeartbeatReportUptime: TimeInterval = 0
     private var hasReportedInitialHeartbeat = false
     private var hasHandledPlaybackEnd = false
+    private var hasTriggeredAutoEnterFullscreen = false
     var onPlaybackEndedNext: (() -> Void)?
     var onAutoPlayRelated: ((VideoCardItem) -> Void)?
     var onPlaybackCompletedStop: (() -> Void)?
+    var onAutoEnterFullscreenRequested: (() -> Void)?
 
     var activeEngine: any PlaybackEngine {
         selectedEngineKind == .mpv ? mpvEngine : avPlayerEngine
@@ -345,8 +364,15 @@ final class VideoDetailViewModel {
     }
 
     var effectiveDanmakuConfig: DanmakuRenderConfig {
+        effectiveDanmakuConfig(isFullscreen: false)
+    }
+
+    func effectiveDanmakuConfig(isFullscreen: Bool) -> DanmakuRenderConfig {
         var config = settings.danmakuRenderConfig
         config.isEnabled = isDanmakuEnabled && !danmakuIsClosed
+        if isFullscreen {
+            config.fontSizeScale = settings.danmakuFullscreenFontScale
+        }
         return config
     }
 
@@ -404,7 +430,13 @@ final class VideoDetailViewModel {
                 self?.findActiveSkippableSponsorSegment() != nil
             },
             toggleFullscreen: toggleFullscreen,
-            toggleInAppFullscreen: toggleInAppFullscreen
+            toggleInAppFullscreen: toggleInAppFullscreen,
+            adjustBrightness: { [weak self] delta in
+                self?.adjustVideoBrightness(by: delta)
+            },
+            resetBrightness: { [weak self] in
+                self?.resetVideoBrightness()
+            }
         )
     }
 
@@ -459,9 +491,31 @@ final class VideoDetailViewModel {
         activateNowPlaying()
         startSyncLoop()
 
+        let resolvedBvid = BiliIdConverter.resolveBvid(bvid: seedItem.bvid, aid: seedItem.aid)
+
+        // Zero-waterfall fast startup: if `seedItem.cid` is already known (most feed/search/history cards),
+        // kick off playurl + media buffering immediately in parallel with `fetchDetail`, instead of blocking
+        // on `fetchDetail` and an extra `/x/player/wbi/v2` progress RTT.
+        var earlyStartedCid: Int64 = 0
+        if seedItem.cid > 0 {
+            earlyStartedCid = seedItem.cid
+            var earlyResume: Double = 0
+            if settings.autoResumePlayback,
+               let local = PlaybackMemoryStore.shared.progress(forCid: seedItem.cid),
+               local.timeSeconds >= 5 {
+                let maxValid = Double(max(0, seedItem.duration - 5))
+                if maxValid == 0 || local.timeSeconds < maxValid {
+                    earlyResume = local.timeSeconds
+                    showResumeBanner(at: earlyResume)
+                }
+            }
+            selectedPage = VideoPage(cid: seedItem.cid, page: 1, part: seedItem.title, duration: seedItem.duration)
+            triggerPlaybackLoad(cid: seedItem.cid, qn: selectedQuality, startTime: earlyResume)
+        }
+
         do {
             let fetched: VideoDetail
-            if seedItem.bvid.isEmpty && seedItem.cid > 0 {
+            if resolvedBvid.isEmpty && seedItem.aid <= 0 && seedItem.cid > 0 {
                 fetched = VideoDetail(
                     bvid: seedItem.bvid,
                     aid: seedItem.aid,
@@ -476,7 +530,7 @@ final class VideoDetailViewModel {
                     pages: [VideoPage(cid: seedItem.cid, page: 1, part: seedItem.title, duration: seedItem.duration)]
                 )
             } else {
-                fetched = try await videoService.fetchDetail(bvid: seedItem.bvid)
+                fetched = try await videoService.fetchDetail(bvid: resolvedBvid, aid: seedItem.aid)
             }
             detail = fetched
             PlaybackQueueManager.shared.syncCurrent(bvid: fetched.bvid, aid: fetched.aid)
@@ -489,44 +543,30 @@ final class VideoDetailViewModel {
                     duration: fetched.duration
                 )
 
-            var resumeSeconds: Double = 0
-            if settings.autoResumePlayback {
-                let serverProgress = try? await videoService.fetchPlaybackProgress(
-                    bvid: fetched.bvid,
-                    cid: initialPage.cid
-                )
-                if seedItem.cid == 0 && fetched.pages.count > 1 {
-                    let targetCid = (serverProgress?.lastPlayCid ?? 0) > 0
-                        ? (serverProgress?.lastPlayCid ?? 0)
-                        : (PlaybackMemoryStore.shared.lastCid(forBvid: fetched.bvid) ?? 0)
-                    if targetCid > 0, let matchedPage = fetched.pages.first(where: { $0.cid == targetCid }) {
-                        initialPage = matchedPage
-                    }
+            if seedItem.cid == 0 && settings.autoResumePlayback && fetched.pages.count > 1 {
+                if let rememberedCid = PlaybackMemoryStore.shared.lastCid(forBvid: fetched.bvid),
+                   let matchedPage = fetched.pages.first(where: { $0.cid == rememberedCid }) {
+                    initialPage = matchedPage
                 }
-                selectedPage = initialPage
-
-                let maxValid = Double(max(0, initialPage.duration - 5))
-                if let progress = serverProgress {
-                    let matchesCurrentCid = progress.lastPlayCid == 0 || progress.lastPlayCid == initialPage.cid
-                    if matchesCurrentCid && progress.lastPlaySeconds >= 5 && (maxValid == 0 || progress.lastPlaySeconds < maxValid) {
-                        resumeSeconds = progress.lastPlaySeconds
-                    }
-                }
-                if resumeSeconds < 5,
-                   let local = PlaybackMemoryStore.shared.progress(forCid: initialPage.cid),
-                   local.timeSeconds >= 5,
-                   (maxValid == 0 || local.timeSeconds < maxValid) {
-                    resumeSeconds = local.timeSeconds
-                }
-                if resumeSeconds >= 5 {
-                    showResumeBanner(at: resumeSeconds)
-                }
-            } else {
-                selectedPage = initialPage
             }
+            selectedPage = initialPage
 
             guard !Task.isCancelled else { return }
-            triggerPlaybackLoad(cid: initialPage.cid, qn: selectedQuality, startTime: resumeSeconds)
+            if earlyStartedCid != initialPage.cid {
+                var resumeSeconds: Double = 0
+                if settings.autoResumePlayback,
+                   let local = PlaybackMemoryStore.shared.progress(forCid: initialPage.cid),
+                   local.timeSeconds >= 5 {
+                    let maxValid = Double(max(0, initialPage.duration - 5))
+                    if maxValid == 0 || local.timeSeconds < maxValid {
+                        resumeSeconds = local.timeSeconds
+                        showResumeBanner(at: resumeSeconds)
+                    }
+                }
+                // Server-side `last_play_time` is returned directly by `fetchPlayURL` (`streamInfo.lastPlayTimeMs`),
+                // eliminating a blocking `/x/player/wbi/v2` RTT before playback starts.
+                triggerPlaybackLoad(cid: initialPage.cid, qn: selectedQuality, startTime: resumeSeconds)
+            }
 
             async let relatedFetch: [VideoCardItem] = (try? await videoService.fetchRelated(bvid: fetched.bvid)) ?? []
             async let tagsFetch: [VideoTag] = (try? await videoService.fetchVideoTags(bvid: fetched.bvid, aid: fetched.aid)) ?? []
@@ -677,6 +717,10 @@ final class VideoDetailViewModel {
             }
             return try? await videoService.fetchRelation(bvid: newItem.bvid)
         }()
+        async let episodeDetailFetch: VideoDetail? = { [videoService] in
+            guard !newItem.bvid.isEmpty || newItem.aid > 0 else { return nil }
+            return try? await videoService.fetchDetail(bvid: newItem.bvid, aid: newItem.aid)
+        }()
 
         if let creds = await credsFetch, creds.isLoggedIn {
             currentUserMid = creds.mid
@@ -685,6 +729,23 @@ final class VideoDetailViewModel {
             relation = fetchedRelation
         } else {
             relation = VideoRelationStatus()
+        }
+        if let fetchedDetail = await episodeDetailFetch, seedItem.cid == newItem.cid {
+            detail = VideoDetail(
+                bvid: fetchedDetail.bvid.isEmpty ? newItem.bvid : fetchedDetail.bvid,
+                aid: fetchedDetail.aid > 0 ? fetchedDetail.aid : newItem.aid,
+                cid: newItem.cid,
+                title: newItem.title.isEmpty ? fetchedDetail.title : newItem.title,
+                desc: fetchedDetail.desc,
+                pic: newItem.pic.isEmpty ? fetchedDetail.pic : newItem.pic,
+                duration: newItem.duration > 0 ? newItem.duration : fetchedDetail.duration,
+                pubdate: newItem.pubdate > 0 ? newItem.pubdate : fetchedDetail.pubdate,
+                owner: fetchedDetail.owner.mid > 0 ? fetchedDetail.owner : newItem.owner,
+                stat: fetchedDetail.stat,
+                pages: [page],
+                ugcSeason: fetchedDetail.ugcSeason,
+                staff: fetchedDetail.staff
+            )
         }
     }
 
@@ -906,6 +967,7 @@ final class VideoDetailViewModel {
             playbackRate: clamped
         )
         pushNowPlayingMetadata()
+        BiliHaptics.perform(.generic, enabled: settings.enableHapticFeedback)
         toastCenter.show("播放倍速 \(formatRateText(clamped))", systemImage: "gauge.with.needle")
     }
 
@@ -1065,6 +1127,7 @@ final class VideoDetailViewModel {
                 coinCount: relation.coinCount,
                 favorited: relation.favorited
             )
+            BiliHaptics.perform(.generic, enabled: settings.enableHapticFeedback)
             toastCenter.show(targetLike ? "已点赞" : "已取消点赞", systemImage: "hand.thumbsup.fill")
         } catch BiliAPIError.unauthenticated {
             toastCenter.show("请先在侧边栏扫码登录账号后再点赞", systemImage: "person.crop.circle.badge.exclamationmark")
@@ -1089,6 +1152,8 @@ final class VideoDetailViewModel {
                 coinCount: min(2, relation.coinCount + multiply),
                 favorited: relation.favorited
             )
+            coinAnimationTrigger += 1
+            BiliHaptics.perform(.generic, enabled: settings.enableHapticFeedback)
             toastCenter.show("成功投币 \(multiply) 枚", systemImage: "bitcoinsign.circle.fill")
             return true
         } catch BiliAPIError.unauthenticated {
@@ -1154,6 +1219,7 @@ final class VideoDetailViewModel {
                     )
                 }
             }
+            BiliHaptics.perform(.generic, enabled: settings.enableHapticFeedback)
             toastCenter.show("已更新收藏夹", systemImage: "star.fill")
             return true
         } catch BiliAPIError.unauthenticated {
@@ -1162,6 +1228,17 @@ final class VideoDetailViewModel {
         } catch {
             toastCenter.show("更新收藏失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
             return false
+        }
+    }
+
+    func createFavFolderQuickly(title: String, isPublic: Bool) async -> FavFolder? {
+        do {
+            let created = try await libraryService.createFavFolder(title: title, intro: "", isPublic: isPublic)
+            toastCenter.show("已新建收藏夹「\(created.title)」", systemImage: "folder.badge.plus")
+            return created
+        } catch {
+            toastCenter.show("新建收藏夹失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+            return nil
         }
     }
 
@@ -1177,11 +1254,33 @@ final class VideoDetailViewModel {
                 coinCount: result.coined ? max(relation.coinCount, 2) : relation.coinCount,
                 favorited: result.favorited || relation.favorited
             )
+            tripleAnimationTrigger += 1
+            coinAnimationTrigger += 1
+            BiliHaptics.perform(.generic, enabled: settings.enableHapticFeedback)
             toastCenter.show("一键三连成功", systemImage: "sparkles")
         } catch BiliAPIError.unauthenticated {
             toastCenter.show("请先在侧边栏扫码登录账号后再执行一键三连", systemImage: "person.crop.circle.badge.exclamationmark")
         } catch {
             toastCenter.show("一键三连失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+        }
+    }
+
+    func toggleSeasonSubscription(seasonId: Int64) async {
+        guard seasonId > 0, !isUpdatingSeasonSub else { return }
+        isUpdatingSeasonSub = true
+        defer { isUpdatingSeasonSub = false }
+        let target = !isSeasonSubscribed
+        do {
+            try await libraryService.subscribeSeason(seasonId: seasonId, subscribe: target)
+            isSeasonSubscribed = target
+            toastCenter.show(
+                target ? "已订阅该合集" : "已取消订阅合集",
+                systemImage: target ? "star.fill" : "star.slash"
+            )
+        } catch BiliAPIError.unauthenticated {
+            toastCenter.show("请先登录后再订阅合集", systemImage: "person.crop.circle.badge.exclamationmark")
+        } catch {
+            toastCenter.show("合集订阅失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
         }
     }
 
@@ -1386,7 +1485,9 @@ final class VideoDetailViewModel {
             interactiveEdgeInfo = pending
         }
 
-        let reachedSkipOutro = settings.skipOutroSeconds > 0
+        let allowSkipIntroOutro = !settings.skipIntroOutroOnlyForBangumi || seedItem.epId > 0 || pgcType > 0
+        let reachedSkipOutro = allowSkipIntroOutro
+            && settings.skipOutroSeconds > 0
             && effectiveDuration > Double(settings.skipOutroSeconds) + 30
             && playing
             && currentTime >= effectiveDuration - Double(settings.skipOutroSeconds)
@@ -1666,8 +1767,8 @@ final class VideoDetailViewModel {
         errorMessage = nil
         defer { isLoadingStream = false }
 
-        let bvid = detail?.bvid ?? seedItem.bvid
         let aid = detail?.aid ?? seedItem.aid
+        let bvid = BiliIdConverter.resolveBvid(bvid: detail?.bvid ?? seedItem.bvid, aid: aid)
 
         sponsorLoadTask?.cancel()
         sponsorLoadTask = Task { [weak self] in
@@ -1724,7 +1825,8 @@ final class VideoDetailViewModel {
                 qn: qn,
                 tryLook: settings.tryLook1080P,
                 epId: seedItem.epId,
-                seasonId: seedItem.seasonId
+                seasonId: seedItem.seasonId,
+                aid: aid
             )
             guard !Task.isCancelled else { return }
 
@@ -1760,8 +1862,9 @@ final class VideoDetailViewModel {
                         return streamResume
                     }
                 }
+                let allowSkipIntroOutro = !settings.skipIntroOutroOnlyForBangumi || seedItem.epId > 0 || pgcType > 0
                 let skipIntro = Double(settings.skipIntroSeconds)
-                if skipIntro > 0 && (detail?.duration ?? 0) > settings.skipIntroSeconds + 15 {
+                if allowSkipIntroOutro && skipIntro > 0 && (detail?.duration ?? 0) > settings.skipIntroSeconds + 15 {
                     return skipIntro
                 }
                 return 0
@@ -1791,6 +1894,7 @@ final class VideoDetailViewModel {
                     mpvEngine.rate = playbackRate
                     if settings.autoPlayOnOpen {
                         mpvEngine.play()
+                        triggerAutoEnterFullscreenIfNeeded()
                     } else {
                         mpvEngine.pause()
                     }
@@ -1812,6 +1916,7 @@ final class VideoDetailViewModel {
                     avPlayerEngine.rate = playbackRate
                     if settings.autoPlayOnOpen {
                         avPlayerEngine.play()
+                        triggerAutoEnterFullscreenIfNeeded()
                     } else {
                         avPlayerEngine.pause()
                     }
@@ -1826,6 +1931,7 @@ final class VideoDetailViewModel {
                 avPlayerEngine.rate = playbackRate
                 if settings.autoPlayOnOpen {
                     avPlayerEngine.play()
+                    triggerAutoEnterFullscreenIfNeeded()
                 } else {
                     avPlayerEngine.pause()
                 }
@@ -1838,6 +1944,21 @@ final class VideoDetailViewModel {
             guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func triggerAutoEnterFullscreenIfNeeded() {
+        guard settings.autoEnterFullscreen, !hasTriggeredAutoEnterFullscreen else { return }
+        hasTriggeredAutoEnterFullscreen = true
+        onAutoEnterFullscreenRequested?()
+    }
+
+    func reloadSponsorSegments() async {
+        let cid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
+        let aid = detail?.aid ?? seedItem.aid
+        let bvid = BiliIdConverter.resolveBvid(bvid: detail?.bvid ?? seedItem.bvid, aid: aid)
+        guard !bvid.isEmpty, cid > 0 else { return }
+        await loadSponsorSegments(bvid: bvid, cid: cid)
+        toastCenter.show("空降片段已提交并刷新", systemImage: "checkmark.circle.fill")
     }
 
     private func loadSponsorSegments(bvid: String, cid: Int64) async {
@@ -1920,11 +2041,23 @@ final class VideoDetailViewModel {
                         if let cues = try? await playerExtrasService.fetchSubtitleCues(urlString: chosenTrack.subtitleURL) {
                             subtitleCues = cues
                         }
+                        if settings.subtitleBilingualEnabled,
+                           let secondTrack = extras.subtitles.first(where: { $0.id != chosenTrack.id }) {
+                            secondarySubtitleTrack = secondTrack
+                            if let secCues = try? await playerExtrasService.fetchSubtitleCues(urlString: secondTrack.subtitleURL) {
+                                secondarySubtitleCues = secCues
+                            }
+                        } else {
+                            secondarySubtitleTrack = nil
+                            secondarySubtitleCues = []
+                        }
                     }
                 }
             } else {
                 selectedSubtitleTrack = nil
                 subtitleCues = []
+                secondarySubtitleTrack = nil
+                secondarySubtitleCues = []
             }
         } catch {
             // Silently degrade when player extras are unavailable
@@ -1941,6 +2074,20 @@ final class VideoDetailViewModel {
             guard let self else { return }
             if let cues = try? await playerExtrasService.fetchSubtitleCues(urlString: track.subtitleURL) {
                 subtitleCues = cues
+            }
+        }
+    }
+
+    func selectSecondarySubtitleTrack(_ track: SubtitleTrack?) {
+        secondarySubtitleTrack = track
+        guard let track else {
+            secondarySubtitleCues = []
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            if let cues = try? await playerExtrasService.fetchSubtitleCues(urlString: track.subtitleURL) {
+                secondarySubtitleCues = cues
             }
         }
     }
@@ -1975,23 +2122,33 @@ final class VideoDetailViewModel {
         defer { isSendingDanmaku = false }
 
         let progressMs = Int(max(0, currentPlaybackTime) * 1000)
+        let sendMode = danmakuSendMode
+        let sendFontSize = danmakuSendFontSize
+        let sendColor = danmakuSendColorRGB
+        let sendColorful = danmakuSendColorful
         do {
             let item = try await danmakuService.sendDanmaku(
                 aid: aid,
                 cid: cid,
                 message: trimmed,
-                progressMs: progressMs
+                progressMs: progressMs,
+                mode: sendMode,
+                colorRGB: sendColor,
+                fontSize: sendFontSize,
+                colorful: sendColorful
             )
             danmakuDraftText = ""
+            let localStyle: DanmakuStyle = sendMode == 5 ? .top : (sendMode == 4 ? .bottom : .scroll)
             danmakuController.mergeEntries(
                 [
                     DanmakuEntry(
                         id: item.id,
                         time: max(0, currentPlaybackTime + 0.1),
                         text: item.content,
-                        style: .scroll,
+                        style: localStyle,
                         colorRGB: item.colorRGB,
-                        fontSize: Double(item.fontSize)
+                        fontSize: Double(item.fontSize),
+                        isColorful: item.isColorful || sendColorful
                     ),
                 ],
                 currentTime: currentPlaybackTime
@@ -2006,8 +2163,14 @@ final class VideoDetailViewModel {
 
     func toggleAudioOnlyMode() {
         isAudioOnlyMode.toggle()
+        mpvEngine.audioOnly = isAudioOnlyMode
+        if let item = avPlayerEngine.player.currentItem {
+            for track in item.tracks where track.assetTrack?.mediaType == .video {
+                track.isEnabled = !isAudioOnlyMode
+            }
+        }
         toastCenter.show(
-            isAudioOnlyMode ? "已切换为纯音频模式" : "已恢复视频画面",
+            isAudioOnlyMode ? "已切换为纯音频模式（已关闭视频解码轨）" : "已恢复视频画面",
             systemImage: isAudioOnlyMode ? "headphones" : "tv"
         )
     }
@@ -2041,12 +2204,57 @@ final class VideoDetailViewModel {
         )
     }
 
-    func toggleVideoAspectFill() {
-        isVideoAspectFill.toggle()
+    func selectVideoAspectMode(_ mode: VideoAspectMode) {
+        videoAspectMode = mode
+        mpvEngine.aspectMode = mode
         toastCenter.show(
-            isVideoAspectFill ? "已切换为铺满画面" : "已恢复适应画面",
-            systemImage: isVideoAspectFill ? "rectangle.arrowtriangle.2.outward" : "rectangle.arrowtriangle.2.inward"
+            "画面比例：\(mode.displayName)",
+            systemImage: "aspectratio"
         )
+    }
+
+    func toggleVideoAspectFill() {
+        selectVideoAspectMode(videoAspectMode == .cover ? .contain : .cover)
+    }
+
+    func setVideoBrightness(_ value: Double, showToast: Bool = false) {
+        let clamped = max(-0.5, min(0.5, value))
+        videoBrightness = clamped
+        mpvEngine.brightness = clamped
+        if showToast {
+            let percent = Int((clamped * 100.0).rounded())
+            let sign = percent > 0 ? "+" : ""
+            toastCenter.show(
+                percent == 0 ? "画面亮度：默认 (0%)" : "画面亮度：\(sign)\(percent)%",
+                systemImage: "sun.max.fill"
+            )
+        }
+    }
+
+    func adjustVideoBrightness(by delta: Double) {
+        setVideoBrightness(videoBrightness + delta, showToast: true)
+    }
+
+    func resetVideoBrightness() {
+        setVideoBrightness(0.0, showToast: true)
+    }
+
+    func beginTemporarySpeedBoost() {
+        guard !isTemporarySpeedBoostActive else { return }
+        rateBeforeSpeedBoost = playbackRate
+        isTemporarySpeedBoostActive = true
+        let target: Float = max(2.0, playbackRate)
+        avPlayerEngine.rate = target
+        mpvEngine.rate = target
+    }
+
+    func endTemporarySpeedBoost() {
+        guard isTemporarySpeedBoostActive else { return }
+        isTemporarySpeedBoostActive = false
+        let restore = rateBeforeSpeedBoost ?? playbackRate
+        rateBeforeSpeedBoost = nil
+        avPlayerEngine.rate = restore
+        mpvEngine.rate = restore
     }
 
     var currentPrimaryVideoStreamURL: URL? {
@@ -2169,23 +2377,40 @@ final class VideoDetailViewModel {
 
             let converted: [DanmakuEntry] = page.items.compactMap { item in
                 let style: DanmakuStyle
+                let advancedSpec: AdvancedDanmakuSpec?
+                let displayText: String
                 switch item.mode {
                 case .scroll, .reverse:
                     style = .scroll
+                    advancedSpec = nil
+                    displayText = item.content
                 case .top:
                     style = .top
+                    advancedSpec = nil
+                    displayText = item.content
                 case .bottom:
                     style = .bottom
+                    advancedSpec = nil
+                    displayText = item.content
+                case .other(7):
+                    guard let parsed = AdvancedDanmakuSpec.parse(from: item.content) else {
+                        return nil
+                    }
+                    style = .advanced
+                    advancedSpec = parsed
+                    displayText = parsed.text
                 case .other:
                     return nil
                 }
                 return DanmakuEntry(
                     id: item.id,
                     time: item.progressSeconds,
-                    text: item.content,
+                    text: displayText,
                     style: style,
                     colorRGB: item.colorRGB,
-                    fontSize: Double(item.fontSize)
+                    fontSize: Double(item.fontSize),
+                    isColorful: item.isColorful,
+                    advancedSpec: advancedSpec
                 )
             }
 
@@ -2270,20 +2495,11 @@ final class VideoDetailViewModel {
     }
 
     private func orderedStreamURLs(base: String, backups: [String], applyCDN: Bool) -> [URL] {
-        let rawList: [String]
-        if !applyCDN {
-            rawList = [base] + backups
-        } else {
-            switch cdnPreference {
-            case .auto, .primary:
-                rawList = [base] + backups
-            case .backupFirst:
-                rawList = backups + [base]
-            case .backupLast:
-                rawList = backups.reversed() + [base]
-            }
-        }
-        return rawList.compactMap { URL(string: $0) }
+        BiliCDNResolver.resolveStreamURLs(
+            base: base,
+            backups: backups,
+            strategy: applyCDN ? cdnPreference.cdnStrategy : .auto
+        )
     }
 
     private func isHDRorDolbyVisionStream(_ stream: DashMediaStream) -> Bool {
@@ -2456,11 +2672,42 @@ final class VideoDetailViewModel {
             }
         }
 
+        func parsedFrameRate(_ raw: String) -> Double {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return 0 }
+            if let direct = Double(trimmed) { return direct }
+            let parts = trimmed.split(separator: "/")
+            if parts.count == 2,
+               let num = Double(parts[0]),
+               let den = Double(parts[1]),
+               den > 0 {
+                return num / den
+            }
+            return 0
+        }
+
+        let preferHFR = settings.preferHighFrameRate
         return candidates.max { lhs, rhs in
+            if preferHFR {
+                let lhsFps = parsedFrameRate(lhs.frameRate)
+                let rhsFps = parsedFrameRate(rhs.frameRate)
+                let lhsHigh = lhsFps >= 48
+                let rhsHigh = rhsFps >= 48
+                if lhsHigh != rhsHigh {
+                    return !lhsHigh && rhsHigh
+                }
+            }
             let lhsCodec = codecPriority(lhs.codecs, qn: lhs.id)
             let rhsCodec = codecPriority(rhs.codecs, qn: rhs.id)
             if lhsCodec != rhsCodec {
                 return lhsCodec < rhsCodec
+            }
+            if preferHFR {
+                let lhsFps = parsedFrameRate(lhs.frameRate)
+                let rhsFps = parsedFrameRate(rhs.frameRate)
+                if abs(lhsFps - rhsFps) > 1.0 {
+                    return lhsFps < rhsFps
+                }
             }
             return lhs.bandwidth < rhs.bandwidth
         } ?? streams[0]
@@ -2548,11 +2795,12 @@ private struct IsolatedSubtitleOverlay: View {
         if viewModel.settings.subtitleBilingualEnabled {
             let t = viewModel.currentPlaybackTime
             let active = viewModel.subtitleCues.first { t >= $0.from && t <= $0.to }
+            let secondary = viewModel.secondarySubtitleCues.first { t >= $0.from && t <= $0.to }
             VStack {
                 Spacer()
                 DraggableBilingualSubtitleView(
                     primaryText: active?.content,
-                    secondaryText: nil,
+                    secondaryText: secondary?.content,
                     fontScale: viewModel.settings.subtitleFontScale * (isPlayerFullscreen ? 1.25 : 1.0),
                     bgOpacity: viewModel.settings.subtitleBgOpacity,
                     bottomPadding: Binding(
@@ -2608,13 +2856,38 @@ struct VideoPlayerStageView: View {
 
             Group {
                 if viewModel.selectedEngineKind == .avplayer {
-                    BiliVideoPlayerView(
-                        engine: viewModel.avPlayerEngine,
-                        controlsStyle: .none,
-                        videoGravity: viewModel.isVideoAspectFill ? .resizeAspectFill : .resizeAspect,
-                        pipController: viewModel.pipController
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    let gravity: AVLayerVideoGravity = {
+                        switch viewModel.videoAspectMode {
+                        case .cover: return .resizeAspectFill
+                        case .fill: return .resize
+                        case .contain, .ratio16x9, .ratio4x3: return .resizeAspect
+                        }
+                    }()
+                    let forcedRatio: CGFloat? = {
+                        switch viewModel.videoAspectMode {
+                        case .ratio16x9: return 16.0 / 9.0
+                        case .ratio4x3: return 4.0 / 3.0
+                        default: return nil
+                        }
+                    }()
+                    if let forcedRatio {
+                        BiliVideoPlayerView(
+                            engine: viewModel.avPlayerEngine,
+                            controlsStyle: .none,
+                            videoGravity: .resize,
+                            pipController: viewModel.pipController
+                        )
+                        .aspectRatio(forcedRatio, contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        BiliVideoPlayerView(
+                            engine: viewModel.avPlayerEngine,
+                            controlsStyle: .none,
+                            videoGravity: gravity,
+                            pipController: viewModel.pipController
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 } else {
                     MPVVideoPlayerView(
                         engine: viewModel.mpvEngine,
@@ -2628,6 +2901,7 @@ struct VideoPlayerStageView: View {
                 x: viewModel.flipHorizontal ? -1 : 1,
                 y: viewModel.flipVertical ? -1 : 1
             )
+            .brightness(viewModel.selectedEngineKind == .avplayer ? viewModel.videoBrightness : 0)
             .contrast(viewModel.superResolutionMode == .quality ? 1.06 : (viewModel.superResolutionMode == .efficiency ? 1.03 : 1.0))
             .saturation(viewModel.superResolutionMode == .quality ? 1.05 : (viewModel.superResolutionMode == .efficiency ? 1.02 : 1.0))
 
@@ -2651,7 +2925,7 @@ struct VideoPlayerStageView: View {
 
             DanmakuOverlayView(
                 controller: viewModel.danmakuController,
-                config: viewModel.effectiveDanmakuConfig,
+                config: viewModel.effectiveDanmakuConfig(isFullscreen: isPlayerFullscreen),
                 isPlaying: viewModel.isCurrentlyPlaying && !viewModel.isLoadingStream && !isTransitioning,
                 maskController: viewModel.danmakuMaskController,
                 isVideoAspectFill: viewModel.isVideoAspectFill,
@@ -2775,13 +3049,32 @@ struct VideoPlayerStageView: View {
     }
 }
 
-/// Reusable sheet bundle attached to both `VideoDetailView` and `PgcSeasonDetailView`.
+/// Reusable sheet bundle attached to `VideoDetailView`, `PgcSeasonDetailView`, and `FullscreenPlayerRootView`.
+/// Automatically routes sheets to the active window (main vs. fullscreen) so modals never hide behind fullscreen.
 struct VideoPlayerModalSheetsModifier: ViewModifier {
+    @Environment(PlayerFullscreenState.self) private var fullscreenState
     @Bindable var viewModel: VideoDetailViewModel
+    var isFullscreenHost: Bool = false
+
+    private var isHostActive: Bool {
+        let inFS = fullscreenState.isActive(for: viewModel)
+        return isFullscreenHost ? inFS : !inFS
+    }
+
+    private func gated(_ keyPath: ReferenceWritableKeyPath<VideoDetailViewModel, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { isHostActive && viewModel[keyPath: keyPath] },
+            set: { newValue in
+                if isHostActive || !newValue {
+                    viewModel[keyPath: keyPath] = newValue
+                }
+            }
+        )
+    }
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: $viewModel.isPresentingCoinSheet) {
+            .sheet(isPresented: gated(\.isPresentingCoinSheet)) {
                 CoinActionSheetView(
                     title: viewModel.detail?.title ?? viewModel.seedItem.title,
                     existingCoinCount: viewModel.relation.coinCount,
@@ -2790,7 +3083,7 @@ struct VideoPlayerModalSheetsModifier: ViewModifier {
                     }
                 )
             }
-            .sheet(isPresented: $viewModel.isPresentingFavSheet) {
+            .sheet(isPresented: gated(\.isPresentingFavSheet)) {
                 FavFolderPickerSheetView(
                     title: viewModel.detail?.title ?? viewModel.seedItem.title,
                     folders: viewModel.favFolders,
@@ -2801,10 +3094,13 @@ struct VideoPlayerModalSheetsModifier: ViewModifier {
                     },
                     onSave: { addIDs, delIDs in
                         await viewModel.saveFavFolders(addIDs: addIDs, delIDs: delIDs)
+                    },
+                    onCreateFolder: { title, isPublic in
+                        await viewModel.createFavFolderQuickly(title: title, isPublic: isPublic)
                     }
                 )
             }
-            .sheet(isPresented: $viewModel.isPresentingDanmakuBlocklist) {
+            .sheet(isPresented: gated(\.isPresentingDanmakuBlocklist)) {
                 DanmakuBlocklistSheetView(
                     keywords: Binding(
                         get: { viewModel.settings.danmakuBlockedKeywords },
@@ -2812,7 +3108,7 @@ struct VideoPlayerModalSheetsModifier: ViewModifier {
                     )
                 )
             }
-            .sheet(isPresented: $viewModel.isPresentingAIConclusion) {
+            .sheet(isPresented: gated(\.isPresentingAIConclusion)) {
                 AIConclusionSheetView(
                     title: viewModel.detail?.title ?? viewModel.seedItem.title,
                     conclusion: viewModel.aiConclusion,
@@ -2826,20 +3122,20 @@ struct VideoPlayerModalSheetsModifier: ViewModifier {
                     }
                 )
             }
-            .sheet(isPresented: $viewModel.isPresentingCastSheet) {
+            .sheet(isPresented: gated(\.isPresentingCastSheet)) {
                 CastSheetView(
                     title: viewModel.detail?.title ?? viewModel.seedItem.title,
                     fallbackStreamURLString: viewModel.currentPrimaryVideoStreamURL?.absoluteString ?? "",
                     resolveCastableURL: { await viewModel.resolveCastableStreamURL() }
                 )
             }
-            .sheet(isPresented: $viewModel.isPresentingShareSheet) {
-                SharePosterSheetView(item: viewModel.currentCardItem)
+            .sheet(isPresented: gated(\.isPresentingShareSheet)) {
+                SharePosterSheetView(item: viewModel.currentCardItem, client: viewModel.client)
             }
-            .sheet(isPresented: $viewModel.isPresentingMoreSettings) {
+            .sheet(isPresented: gated(\.isPresentingMoreSettings)) {
                 PlayerMoreSettingsSheet(viewModel: viewModel)
             }
-            .sheet(isPresented: $viewModel.isPresentingGifExport) {
+            .sheet(isPresented: gated(\.isPresentingGifExport)) {
                 GifExportSheetView(
                     asset: viewModel.avPlayerEngine.player.currentItem?.asset,
                     currentTime: viewModel.currentPlaybackTime,
@@ -2848,20 +3144,33 @@ struct VideoPlayerModalSheetsModifier: ViewModifier {
                     toastCenter: viewModel.toastCenter
                 )
             }
-            .sheet(isPresented: $viewModel.isPresentingDanmakuList) {
+            .sheet(isPresented: gated(\.isPresentingDanmakuList)) {
                 PlayerDanmakuListSheet(viewModel: viewModel)
             }
-            .sheet(isPresented: $viewModel.isPresentingDanmakuSettings) {
+            .sheet(isPresented: gated(\.isPresentingDanmakuSettings)) {
                 PlayerDanmakuSettingsSheet(viewModel: viewModel)
             }
-            .sheet(isPresented: $viewModel.isPresentingSubtitleSettings) {
+            .sheet(isPresented: gated(\.isPresentingSubtitleSettings)) {
                 PlayerSubtitleSettingsSheet(viewModel: viewModel)
             }
-            .sheet(isPresented: $viewModel.isPresentingPlaybackInfo) {
+            .sheet(isPresented: gated(\.isPresentingPlaybackInfo)) {
                 PlayerInfoSheet(viewModel: viewModel)
             }
-            .sheet(isPresented: $viewModel.isPresentingPlayURLSheet) {
+            .sheet(isPresented: gated(\.isPresentingPlayURLSheet)) {
                 PlayURLInspectorSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: gated(\.isPresentingNotesSheet)) {
+                VideoNotesSheetView(
+                    service: VideoNoteService(client: viewModel.client),
+                    aid: viewModel.detail?.aid ?? viewModel.seedItem.aid,
+                    videoTitle: viewModel.detail?.title ?? viewModel.seedItem.title
+                )
+            }
+            .sheet(isPresented: gated(\.isPresentingCoverPreview)) {
+                MediaSavePanelView(
+                    title: viewModel.detail?.title ?? viewModel.seedItem.title,
+                    imageURLString: viewModel.detail?.pic ?? viewModel.seedItem.pic
+                )
             }
     }
 }
@@ -2878,7 +3187,6 @@ struct VideoDetailView: View {
     @State private var isDescriptionExpanded: Bool
     @State private var isInspectorPresented = true
     @State private var inspectorDragStartWidth: Double? = nil
-    @State private var isPresentingNotesSheet = false
     @State private var isPresentingCloudDanmakuSheet = false
     @State private var isPresentingSponsorPostSheet = false
     @State private var isPresentingBatchDownloadSheet = false
@@ -2962,6 +3270,7 @@ struct VideoDetailView: View {
                             onToggleInAppFullscreen: { fullscreenState.toggleFullscreen(for: viewModel, inAppOnly: true) },
                             onGoHome: onGoHome
                         )
+                        .biliToastHost(center: viewModel.toastCenter)
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -2982,11 +3291,18 @@ struct VideoDetailView: View {
                 ScrollView {
                     belowPlayerContent
                         .padding(.horizontal, 12)
+                        .padding(.top, 4)
                         .padding(.bottom, 18)
                         .biliHideEnclosingScrollbars()
                 }
                 .scrollIndicators(.hidden)
-                .biliScrollEdgeEffect(.soft)
+                .biliScrollEdgeEffect(.soft, for: .all)
+                .biliSafeAreaBar(edge: .top, spacing: 0) {
+                    danmakuComposerBar
+                        .padding(.horizontal, 12)
+                        .padding(.top, 2)
+                        .padding(.bottom, 6)
+                }
                 .zIndex(1)
             }
 
@@ -3047,7 +3363,6 @@ struct VideoDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .biliToastHost(center: viewModel.toastCenter)
         .navigationTitle(viewModel.detail?.title ?? viewModel.seedItem.title)
         .focusedSceneValue(
             \.playbackCommandTarget,
@@ -3081,7 +3396,7 @@ struct VideoDetailView: View {
             ToolbarItem(placement: .automatic) {
                 Menu {
                     Button {
-                        isPresentingNotesSheet = true
+                        viewModel.isPresentingNotesSheet = true
                     } label: {
                         Label("视频笔记", systemImage: "note.text")
                     }
@@ -3156,13 +3471,6 @@ struct VideoDetailView: View {
                 .help(isInspectorPresented ? "收起右侧栏（影院宽幅模式）" : "展开相关视频与评论")
             }
         }
-        .sheet(isPresented: $isPresentingNotesSheet) {
-            VideoNotesSheetView(
-                service: VideoNoteService(client: viewModel.client),
-                aid: viewModel.detail?.aid ?? viewModel.seedItem.aid,
-                videoTitle: viewModel.detail?.title ?? viewModel.seedItem.title
-            )
-        }
         .sheet(isPresented: $isPresentingCloudDanmakuSheet) {
             CloudDanmakuFilterSheetView(
                 service: DanmakuCloudService(client: viewModel.client),
@@ -3180,7 +3488,9 @@ struct VideoDetailView: View {
                 videoDuration: viewModel.effectiveDuration,
                 existingSegments: viewModel.sponsorSegments,
                 serverURL: viewModel.settings.sponsorBlockServer,
-                onSubmitted: {}
+                onSubmitted: {
+                    Task { await viewModel.reloadSponsorSegments() }
+                }
             )
         }
         .sheet(isPresented: $isPresentingBatchDownloadSheet) {
@@ -3214,6 +3524,11 @@ struct VideoDetailView: View {
             viewModel.onPlaybackCompletedStop = { [weak fullscreenState] in
                 if viewModel.settings.autoExitFullscreen, fullscreenState?.isPlayerFullscreen == true {
                     fullscreenState?.exitFullscreen()
+                }
+            }
+            viewModel.onAutoEnterFullscreenRequested = { [weak fullscreenState] in
+                if viewModel.settings.autoEnterFullscreen, fullscreenState?.isPlayerFullscreen == false {
+                    fullscreenState?.toggleFullscreen(for: viewModel, inAppOnly: false)
                 }
             }
             await viewModel.loadInitial()
@@ -3268,7 +3583,6 @@ struct VideoDetailView: View {
 
     private var belowPlayerContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            danmakuComposerBar
             authorAndActionsCard
             videoInfoCard
 
@@ -3288,107 +3602,100 @@ struct VideoDetailView: View {
         }
     }
 
-    /// Danmaku composer bar positioned directly below the video player using native Liquid Glass controls.
+    /// Redesigned PiliPlus-inspired Liquid Glass danmaku composer bar positioned directly below the video player.
     private var danmakuComposerBar: some View {
-        BiliGlassGroup(spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    viewModel.toggleDanmaku()
-                } label: {
-                    Label(
-                        viewModel.isDanmakuEnabled ? "弹幕开" : "弹幕关",
-                        systemImage: viewModel.isDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble"
-                    )
-                    .biliFont(.controlLabel)
-                    .foregroundStyle(viewModel.isDanmakuEnabled ? Color.accentColor : Color.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-                .biliGlassButton(prominent: false)
-                .buttonBorderShape(.capsule)
-                .controlSize(.regular)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel(viewModel.isDanmakuEnabled ? "关闭弹幕" : "开启弹幕")
-                .help(viewModel.isDanmakuEnabled ? "关闭弹幕" : "开启弹幕")
-
-                Button {
-                    viewModel.isPresentingDanmakuSettings = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .biliGlassButton(prominent: false)
-                .buttonBorderShape(.circle)
-                .controlSize(.regular)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("弹幕设置与屏蔽")
-                .help("弹幕设置与屏蔽")
-
-                HStack(spacing: 8) {
-                    TextField("发一条友善的弹幕见证当下…", text: $viewModel.danmakuDraftText)
-                        .textFieldStyle(.plain)
-                        .biliFont(.body)
-                        .frame(minWidth: 60, maxWidth: .infinity)
-                        .onSubmit {
-                            Task { await viewModel.sendCurrentDanmaku() }
-                        }
-
-                    Button {
-                        Task { await viewModel.sendCurrentDanmaku() }
-                    } label: {
-                        if viewModel.isSendingDanmaku {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Text("发送")
-                                .biliFont(.controlLabel)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                    .biliGlassButton(prominent: true)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .disabled(
-                        viewModel.danmakuDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || viewModel.isSendingDanmaku
-                    )
-                }
-                .padding(.leading, 12)
-                .padding(.trailing, 4)
-                .padding(.vertical, 4)
-                .background(BiliPalette.subtleFill, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(BiliPalette.hairline, lineWidth: 0.6)
-                        .allowsHitTesting(false)
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .biliCardSurface(cornerRadius: BiliRadius.card)
+        DanmakuComposerBarView(
+            isDanmakuEnabled: $viewModel.isDanmakuEnabled,
+            draftText: $viewModel.danmakuDraftText,
+            sendMode: $viewModel.danmakuSendMode,
+            sendFontSize: $viewModel.danmakuSendFontSize,
+            sendColorRGB: $viewModel.danmakuSendColorRGB,
+            sendColorful: $viewModel.danmakuSendColorful,
+            isSending: viewModel.isSendingDanmaku,
+            onToggleDanmaku: { viewModel.toggleDanmaku() },
+            onOpenSettings: { viewModel.isPresentingDanmakuSettings = true },
+            onSend: { Task { await viewModel.sendCurrentDanmaku() } }
+        )
     }
 
     private var authorAndActionsCard: some View {
         let owner = viewModel.detail?.owner ?? viewModel.seedItem.owner
         let stat = viewModel.detail?.stat ?? viewModel.seedItem.stat
+        let staff = viewModel.detail?.staff ?? []
 
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                authorIdentityBlock(owner: owner)
-                Spacer(minLength: 8)
-                HStack(spacing: 3) {
-                    actionButtonsContent(stat: stat)
+        return VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    authorIdentityBlock(owner: owner)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 3) {
+                        actionButtonsContent(stat: stat)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    authorIdentityBlock(owner: owner)
+                    VideoTagFlowLayout(spacing: 4) {
+                        actionButtonsContent(stat: stat)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                authorIdentityBlock(owner: owner)
-                VideoTagFlowLayout(spacing: 4) {
-                    actionButtonsContent(stat: stat)
+            if !staff.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.2.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text("联合投稿成员（\(staff.count)）")
+                            .biliFont(.meta)
+                            .foregroundStyle(.secondary)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(staff) { member in
+                                NavigationLink(
+                                    value: UserSpaceRoute(
+                                        mid: member.mid,
+                                        name: member.name,
+                                        face: member.face
+                                    )
+                                ) {
+                                    HStack(spacing: 7) {
+                                        BiliAvatarView(urlString: member.face, size: 24)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            HStack(spacing: 4) {
+                                                Text(member.name)
+                                                    .biliFont(.controlLabel)
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                if !member.title.isEmpty {
+                                                    Text(member.title)
+                                                        .biliFont(.badge)
+                                                        .foregroundStyle(Color.accentColor)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                                }
+                                            }
+                                            if member.follower > 0 {
+                                                Text("\(BiliNumberFormatter.formatCount(member.follower))粉丝")
+                                                    .biliFont(.badge)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .biliGlass(.regular, in: Capsule(), interactive: true)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 2)
             }
         }
         .padding(.horizontal, 14)
@@ -3476,16 +3783,22 @@ struct VideoDetailView: View {
                 icon: viewModel.relation.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
                 label: stat.like > 0 ? BiliNumberFormatter.formatCount(stat.like) : "点赞",
                 isActive: viewModel.relation.liked,
-                disabled: viewModel.isUpdatingInteraction
+                disabled: viewModel.isUpdatingInteraction,
+                animationTrigger: viewModel.tripleAnimationTrigger,
+                onLongPress: {
+                    Task { await viewModel.performTriple() }
+                }
             ) {
                 Task { await viewModel.toggleLike() }
             }
+            .help("点击点赞，长按一键三连")
 
             CompactVideoActionButton(
                 icon: viewModel.relation.coinCount > 0 ? "bitcoinsign.circle.fill" : "bitcoinsign.circle",
                 label: stat.coin > 0 ? BiliNumberFormatter.formatCount(stat.coin) : "投币",
                 isActive: viewModel.relation.coinCount > 0,
-                disabled: viewModel.isUpdatingInteraction
+                disabled: viewModel.isUpdatingInteraction,
+                animationTrigger: viewModel.coinAnimationTrigger
             ) {
                 viewModel.isPresentingCoinSheet = true
             }
@@ -3494,7 +3807,8 @@ struct VideoDetailView: View {
                 icon: viewModel.relation.favorited ? "star.fill" : "star",
                 label: stat.favorite > 0 ? BiliNumberFormatter.formatCount(stat.favorite) : "收藏",
                 isActive: viewModel.relation.favorited,
-                disabled: viewModel.isUpdatingInteraction
+                disabled: viewModel.isUpdatingInteraction,
+                animationTrigger: viewModel.tripleAnimationTrigger
             ) {
                 viewModel.openFavSheet()
             }
@@ -3503,7 +3817,8 @@ struct VideoDetailView: View {
                 icon: "sparkles",
                 label: "三连",
                 isActive: viewModel.relation.liked && viewModel.relation.coinCount > 0 && viewModel.relation.favorited,
-                disabled: viewModel.isUpdatingInteraction
+                disabled: viewModel.isUpdatingInteraction,
+                animationTrigger: viewModel.tripleAnimationTrigger
             ) {
                 Task { await viewModel.performTriple() }
             }
@@ -3821,6 +4136,20 @@ struct VideoDetailView: View {
             BiliHeightReveal(isOpen: isSeasonExpanded) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
+                        Button {
+                            Task { await viewModel.toggleSeasonSubscription(seasonId: season.id) }
+                        } label: {
+                            Label(
+                                viewModel.isSeasonSubscribed ? "已订阅合集" : "订阅合集",
+                                systemImage: viewModel.isSeasonSubscribed ? "star.fill" : "star"
+                            )
+                            .biliFont(.meta)
+                        }
+                        .biliGlassButton(prominent: viewModel.isSeasonSubscribed)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.mini)
+                        .disabled(viewModel.isUpdatingSeasonSub)
+
                         Spacer()
                         Button {
                             PlaybackQueueManager.shared.loadSeason(
@@ -3937,7 +4266,26 @@ struct VideoDetailView: View {
         let replyCount = viewModel.detail?.stat.reply ?? viewModel.seedItem.stat.reply
         let replyBadge = replyCount > 0 ? BiliNumberFormatter.formatCount(replyCount) : nil
 
-        return VStack(spacing: 0) {
+        return Group {
+            switch activeSidebarTab {
+            case .related:
+                relatedVideosSidebarList
+            case .comments:
+                CommentsPanelView(
+                    oid: viewModel.detail?.aid ?? viewModel.seedItem.aid,
+                    viewModel: viewModel.commentsViewModel,
+                    currentUserMid: viewModel.currentUserMid,
+                    upMid: viewModel.detail?.owner.mid ?? viewModel.seedItem.owner.mid,
+                    toastCenter: viewModel.toastCenter,
+                    isCompactSidebar: true,
+                    onSeekTimestamp: { seconds in
+                        Task { await viewModel.seek(to: seconds) }
+                    }
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .biliSafeAreaBar(edge: .top, spacing: 0) {
             BiliFilterChipBar(
                 options: [
                     BiliTabOption(id: VideoSidebarTab.related, title: "相关视频"),
@@ -3949,28 +4297,8 @@ struct VideoDetailView: View {
             )
             .padding(.horizontal, 10)
             .padding(.top, 10)
-            .padding(.bottom, 8)
-
-            Divider()
-                .opacity(0.35)
-
-            Group {
-                switch activeSidebarTab {
-                case .related:
-                    relatedVideosSidebarList
-                case .comments:
-                    CommentsPanelView(
-                        oid: viewModel.detail?.aid ?? viewModel.seedItem.aid,
-                        viewModel: viewModel.commentsViewModel,
-                        currentUserMid: viewModel.currentUserMid,
-                        toastCenter: viewModel.toastCenter,
-                        isCompactSidebar: true
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.bottom, 6)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var relatedVideosSidebarList: some View {
@@ -4011,6 +4339,7 @@ struct VideoDetailView: View {
                     .biliHideEnclosingScrollbars()
                 }
                 .scrollIndicators(.hidden)
+                .biliScrollEdgeEffect(.soft, for: .all)
             }
         }
     }
@@ -4026,46 +4355,98 @@ struct VideoDetailView: View {
 }
 
 /// Compact inline horizontal action capsule for the video author & actions bar.
+/// Supports symbol bounce animations on coin/triple and optional long-press charging ring (点赞长按三连).
 private struct CompactVideoActionButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let icon: String
     let label: String
     let isActive: Bool
     var disabled: Bool = false
+    var animationTrigger: Int = 0
+    var onLongPress: (() -> Void)? = nil
     let action: () -> Void
 
     @State private var isHovered = false
+    @State private var isCharging = false
+    @State private var chargeProgress: CGFloat = 0
+    @State private var didFireLongPress = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
+        let pill = HStack(spacing: 4) {
+            ZStack {
+                if isCharging {
+                    Circle()
+                        .trim(from: 0, to: chargeProgress)
+                        .stroke(BiliPalette.biliPink, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 20, height: 20)
+                }
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .medium))
-                Text(label)
-                    .biliFont(.metric)
-                    .fontWeight(isActive ? .semibold : .regular)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .symbolEffect(.bounce, value: reduceMotion ? 0 : animationTrigger)
+                    .symbolEffect(.bounce, value: reduceMotion ? false : isActive)
             }
-            .foregroundStyle(isActive ? BiliPalette.biliPink : Color.primary.opacity(isHovered ? 0.92 : 0.78))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                isActive
-                    ? BiliPalette.biliPinkSoft
-                    : (isHovered ? BiliPalette.subtleFillHover : Color.clear),
-                in: Capsule()
-            )
-            .overlay {
-                if isActive {
-                    Capsule()
-                        .strokeBorder(BiliPalette.biliPink.opacity(0.24), lineWidth: 0.75)
-                        .allowsHitTesting(false)
-                }
+            Text(label)
+                .biliFont(.metric)
+                .fontWeight(isActive ? .semibold : .regular)
+                .contentTransition(.numericText())
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .foregroundStyle((isActive || isCharging) ? BiliPalette.biliPink : Color.primary.opacity(isHovered ? 0.92 : 0.78))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            (isActive || isCharging)
+                ? BiliPalette.biliPinkSoft
+                : (isHovered ? BiliPalette.subtleFillHover : Color.clear),
+            in: Capsule()
+        )
+        .overlay {
+            if isActive || isCharging {
+                Capsule()
+                    .strokeBorder(BiliPalette.biliPink.opacity(isCharging ? 0.55 : 0.24), lineWidth: isCharging ? 1.0 : 0.75)
+                    .allowsHitTesting(false)
             }
-            .contentShape(Capsule())
+        }
+        .scaleEffect(isCharging ? 1.05 : 1.0)
+        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.7), value: isCharging)
+        .contentShape(Capsule())
+
+        Button {
+            if didFireLongPress {
+                didFireLongPress = false
+                return
+            }
+            action()
+        } label: {
+            pill
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.85)
+                .onEnded { _ in
+                    guard !disabled, let onLongPress else { return }
+                    didFireLongPress = true
+                    isCharging = false
+                    chargeProgress = 0
+                    onLongPress()
+                }
+        )
+        .onLongPressGesture(minimumDuration: 0.85, pressing: { pressing in
+            guard !disabled, onLongPress != nil else { return }
+            if pressing {
+                isCharging = true
+                chargeProgress = 0
+                withAnimation(.linear(duration: 0.85)) {
+                    chargeProgress = 1.0
+                }
+            } else {
+                isCharging = false
+                chargeProgress = 0
+            }
+        }, perform: {})
         .onHover { hovering in
             isHovered = hovering
         }

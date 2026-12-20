@@ -7,6 +7,7 @@ import BiliMedia
 struct PlayerMoreSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var viewModel: VideoDetailViewModel
+    @State private var isPresentingReportVideo = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,9 +40,9 @@ struct PlayerMoreSettingsSheet: View {
                 Task { await viewModel.addToWatchLater() }
             }
             BiliPanelDivider()
-            pinnableActionRow(actionType: .notes, icon: "note.text", iconColor: .blue, title: "查看笔记") {
+            pinnableActionRow(actionType: .notes, icon: "note.text", iconColor: .blue, title: "记笔记 / 查看笔记") {
                 dismiss()
-                viewModel.openVideoNotesInBrowser()
+                viewModel.isPresentingNotesSheet = true
             }
             BiliPanelDivider()
             pinnableActionRow(actionType: .offlineDownload, icon: "arrow.down.to.line.compact", iconColor: .green, title: "离线缓存") {
@@ -49,9 +50,9 @@ struct PlayerMoreSettingsSheet: View {
                 viewModel.enqueueOfflineDownload()
             }
             BiliPanelDivider()
-            pinnableActionRow(actionType: .saveCover, icon: "photo", iconColor: .pink, title: "保存封面") {
+            pinnableActionRow(actionType: .saveCover, icon: "photo", iconColor: .pink, title: "查看 / 保存封面") {
                 dismiss()
-                Task { await viewModel.saveCoverImage() }
+                viewModel.isPresentingCoverPreview = true
             }
             BiliPanelDivider()
             BiliSheetActionRow(
@@ -162,6 +163,41 @@ struct PlayerMoreSettingsSheet: View {
                         }
                     }
                 }
+                BiliPanelDivider()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sun.max.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .frame(width: 20)
+                        Text("画面亮度")
+                            .biliFont(.controlLabel)
+                        Spacer()
+                        let pct = Int((viewModel.videoBrightness * 100).rounded())
+                        Text(pct == 0 ? "默认" : "\(pct > 0 ? "+" : "")\(pct)%")
+                            .biliFont(.metric)
+                            .foregroundStyle(pct == 0 ? .secondary : .primary)
+                        if pct != 0 {
+                            Button("重置") {
+                                viewModel.resetVideoBrightness()
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                            .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { viewModel.videoBrightness },
+                            set: { viewModel.setVideoBrightness($0, showToast: false) }
+                        ),
+                        in: -0.5...0.5,
+                        step: 0.05
+                    )
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 BiliPanelDivider()
                 BiliSheetMenuRow(
                     icon: "icloud.and.arrow.down",
@@ -420,10 +456,26 @@ struct PlayerMoreSettingsSheet: View {
                 viewModel.isPresentingPlaybackInfo = true
             }
             BiliPanelDivider()
-            BiliSheetActionRow(icon: "exclamationmark.circle", title: "举报", isDestructive: true) {
-                dismiss()
-                viewModel.openReportInBrowser()
+            BiliSheetActionRow(icon: "exclamationmark.circle", title: "举报视频", isDestructive: true) {
+                isPresentingReportVideo = true
             }
+        }
+        .sheet(isPresented: $isPresentingReportVideo) {
+            BiliContentReportSheetView(
+                client: viewModel.client,
+                target: .video(
+                    aid: viewModel.detail?.aid ?? viewModel.seedItem.aid,
+                    title: viewModel.detail?.title ?? viewModel.seedItem.title
+                ),
+                onOpenWebFallback: {
+                    dismiss()
+                    viewModel.openReportInBrowser()
+                },
+                onSubmitted: { msg in
+                    viewModel.toastCenter.show(msg, systemImage: "flag.fill")
+                    dismiss()
+                }
+            )
         }
     }
 }
@@ -449,6 +501,9 @@ struct PlayerDanmakuSettingsSheet: View {
                         "\(Int($0 * 100))%"
                     }
                     BiliSliderRow(title: "字体缩放", value: $viewModel.settings.danmakuFontScale, range: 0.7...1.5, step: 0.05) {
+                        "\(Int($0 * 100))%"
+                    }
+                    BiliSliderRow(title: "全屏字体缩放", value: $viewModel.settings.danmakuFullscreenFontScale, range: 0.7...2.0, step: 0.05) {
                         "\(Int($0 * 100))%"
                     }
                     BiliSliderRow(title: "弹幕速度", value: $viewModel.settings.danmakuSpeed, range: 0.6...1.6, step: 0.1) {
@@ -515,6 +570,23 @@ struct PlayerSubtitleSettingsSheet: View {
                         Text("关闭字幕").tag("")
                         ForEach(viewModel.subtitleTracks) { track in
                             Text(track.lanDoc).tag(track.id)
+                        }
+                    }
+
+                    Toggle("双语字幕显示", isOn: $viewModel.settings.subtitleBilingualEnabled)
+
+                    if viewModel.settings.subtitleBilingualEnabled && viewModel.subtitleTracks.count > 1 {
+                        Picker("第二语言副字幕", selection: Binding(
+                            get: { viewModel.secondarySubtitleTrack?.id ?? "" },
+                            set: { newID in
+                                let match = viewModel.subtitleTracks.first(where: { $0.id == newID })
+                                viewModel.selectSecondarySubtitleTrack(match)
+                            }
+                        )) {
+                            Text("自动 / 无").tag("")
+                            ForEach(viewModel.subtitleTracks) { track in
+                                Text(track.lanDoc).tag(track.id)
+                            }
                         }
                     }
 

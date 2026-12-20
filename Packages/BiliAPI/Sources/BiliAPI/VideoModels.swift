@@ -287,6 +287,44 @@ public struct VideoUgcSeason: Sendable, Codable, Equatable, Hashable, Identifiab
     }
 }
 
+public struct VideoStaffMember: Sendable, Codable, Equatable, Hashable, Identifiable {
+    public let mid: Int64
+    public let title: String
+    public let name: String
+    public let face: String
+    public let follower: Int64
+
+    public var id: Int64 { mid }
+
+    public init(
+        mid: Int64 = 0,
+        title: String = "",
+        name: String = "",
+        face: String = "",
+        follower: Int64 = 0
+    ) {
+        self.mid = mid
+        self.title = title
+        self.name = name
+        self.face = BiliURLNormalizer.normalizeImageURL(face)
+        self.follower = follower
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mid, title, name, face, follower
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mid = (try? c.decodeIfPresent(Int64.self, forKey: .mid)) ?? 0
+        self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        let rawFace = (try? c.decodeIfPresent(String.self, forKey: .face)) ?? ""
+        self.face = BiliURLNormalizer.normalizeImageURL(rawFace)
+        self.follower = (try? c.decodeIfPresent(Int64.self, forKey: .follower)) ?? 0
+    }
+}
+
 public struct VideoDetail: Sendable, Equatable {
     public let bvid: String
     public let aid: Int64
@@ -300,6 +338,7 @@ public struct VideoDetail: Sendable, Equatable {
     public let stat: VideoStat
     public let pages: [VideoPage]
     public let ugcSeason: VideoUgcSeason?
+    public let staff: [VideoStaffMember]
 
     public init(
         bvid: String,
@@ -313,7 +352,8 @@ public struct VideoDetail: Sendable, Equatable {
         owner: VideoOwner,
         stat: VideoStat,
         pages: [VideoPage],
-        ugcSeason: VideoUgcSeason? = nil
+        ugcSeason: VideoUgcSeason? = nil,
+        staff: [VideoStaffMember] = []
     ) {
         self.bvid = bvid
         self.aid = aid
@@ -327,6 +367,7 @@ public struct VideoDetail: Sendable, Equatable {
         self.stat = stat
         self.pages = pages
         self.ugcSeason = ugcSeason
+        self.staff = staff
     }
 }
 
@@ -376,6 +417,7 @@ public struct DashMediaStream: Sendable, Equatable, Identifiable {
     public let codecs: String
     public let width: Int
     public let height: Int
+    public let frameRate: String
     public let segmentBase: DashSegmentBase?
 
     public init(
@@ -387,6 +429,7 @@ public struct DashMediaStream: Sendable, Equatable, Identifiable {
         codecs: String = "",
         width: Int = 0,
         height: Int = 0,
+        frameRate: String = "",
         segmentBase: DashSegmentBase? = nil
     ) {
         self.id = id
@@ -397,6 +440,7 @@ public struct DashMediaStream: Sendable, Equatable, Identifiable {
         self.codecs = codecs
         self.width = width
         self.height = height
+        self.frameRate = frameRate
         self.segmentBase = segmentBase
     }
 }
@@ -555,6 +599,25 @@ public struct ReplyCommentEmote: Sendable, Equatable, Hashable, Codable {
     }
 }
 
+public struct ReplyCommentNote: Sendable, Equatable, Hashable, Codable {
+    public let cvid: Int64
+    public let clickURL: String
+    public let images: [String]
+    public let summary: String
+
+    public init(
+        cvid: Int64 = 0,
+        clickURL: String = "",
+        images: [String] = [],
+        summary: String = ""
+    ) {
+        self.cvid = cvid
+        self.clickURL = BiliURLNormalizer.normalizeImageURL(clickURL)
+        self.images = images.map { BiliURLNormalizer.normalizeImageURL($0) }
+        self.summary = summary
+    }
+}
+
 public struct ReplyComment: Sendable, Equatable, Identifiable {
     public var id: Int64 { rpid }
 
@@ -563,6 +626,7 @@ public struct ReplyComment: Sendable, Equatable, Identifiable {
     public let mid: Int64
     public let root: Int64
     public let parent: Int64
+    public let dialog: Int64
     public let uname: String
     public let avatar: String
     public let message: String
@@ -570,12 +634,20 @@ public struct ReplyComment: Sendable, Equatable, Identifiable {
     public let ctime: Int64
     public let replyCount: Int
     public let isLiked: Bool
+    public let isHated: Bool
     public let isUpLiked: Bool
     public let isPinned: Bool
+    public let isUpAuthor: Bool
+    public let memberLevel: Int
+    public let isVip: Bool
+    public let vipLabel: String
+    public let fansMedalName: String
+    public let fansMedalLevel: Int
     public let location: String
     public let pictures: [String]
     public let emotes: [String: ReplyCommentEmote]
     public let previewReplies: [ReplyComment]
+    public let note: ReplyCommentNote?
 
     public init(
         rpid: Int64,
@@ -583,6 +655,7 @@ public struct ReplyComment: Sendable, Equatable, Identifiable {
         mid: Int64,
         root: Int64 = 0,
         parent: Int64 = 0,
+        dialog: Int64 = 0,
         uname: String,
         avatar: String = "",
         message: String,
@@ -590,18 +663,27 @@ public struct ReplyComment: Sendable, Equatable, Identifiable {
         ctime: Int64 = 0,
         replyCount: Int = 0,
         isLiked: Bool = false,
+        isHated: Bool = false,
         isUpLiked: Bool = false,
         isPinned: Bool = false,
+        isUpAuthor: Bool = false,
+        memberLevel: Int = 0,
+        isVip: Bool = false,
+        vipLabel: String = "",
+        fansMedalName: String = "",
+        fansMedalLevel: Int = 0,
         location: String = "",
         pictures: [String] = [],
         emotes: [String: ReplyCommentEmote] = [:],
-        previewReplies: [ReplyComment] = []
+        previewReplies: [ReplyComment] = [],
+        note: ReplyCommentNote? = nil
     ) {
         self.rpid = rpid
         self.oid = oid
         self.mid = mid
         self.root = root
         self.parent = parent
+        self.dialog = dialog
         self.uname = uname
         self.avatar = BiliURLNormalizer.normalizeImageURL(avatar)
         self.message = message
@@ -609,21 +691,30 @@ public struct ReplyComment: Sendable, Equatable, Identifiable {
         self.ctime = ctime
         self.replyCount = replyCount
         self.isLiked = isLiked
+        self.isHated = isHated
         self.isUpLiked = isUpLiked
         self.isPinned = isPinned
+        self.isUpAuthor = isUpAuthor
+        self.memberLevel = memberLevel
+        self.isVip = isVip
+        self.vipLabel = vipLabel
+        self.fansMedalName = fansMedalName
+        self.fansMedalLevel = fansMedalLevel
         self.location = location
         self.pictures = pictures.map { BiliURLNormalizer.normalizeImageURL($0) }
         self.emotes = emotes
         self.previewReplies = previewReplies
+        self.note = note
     }
 
-    public func withLikeState(isLiked: Bool, like: Int64) -> ReplyComment {
+    public func withLikeState(isLiked: Bool, like: Int64, isHated: Bool? = nil) -> ReplyComment {
         ReplyComment(
             rpid: rpid,
             oid: oid,
             mid: mid,
             root: root,
             parent: parent,
+            dialog: dialog,
             uname: uname,
             avatar: avatar,
             message: message,
@@ -631,12 +722,86 @@ public struct ReplyComment: Sendable, Equatable, Identifiable {
             ctime: ctime,
             replyCount: replyCount,
             isLiked: isLiked,
+            isHated: isHated ?? (isLiked ? false : self.isHated),
             isUpLiked: isUpLiked,
             isPinned: isPinned,
+            isUpAuthor: isUpAuthor,
+            memberLevel: memberLevel,
+            isVip: isVip,
+            vipLabel: vipLabel,
+            fansMedalName: fansMedalName,
+            fansMedalLevel: fansMedalLevel,
             location: location,
             pictures: pictures,
             emotes: emotes,
-            previewReplies: previewReplies
+            previewReplies: previewReplies,
+            note: note
+        )
+    }
+
+    public func withHateState(isHated: Bool) -> ReplyComment {
+        let nextLiked = isHated ? false : isLiked
+        let nextLike = (isHated && isLiked) ? max(0, like - 1) : like
+        return ReplyComment(
+            rpid: rpid,
+            oid: oid,
+            mid: mid,
+            root: root,
+            parent: parent,
+            dialog: dialog,
+            uname: uname,
+            avatar: avatar,
+            message: message,
+            like: nextLike,
+            ctime: ctime,
+            replyCount: replyCount,
+            isLiked: nextLiked,
+            isHated: isHated,
+            isUpLiked: isUpLiked,
+            isPinned: isPinned,
+            isUpAuthor: isUpAuthor,
+            memberLevel: memberLevel,
+            isVip: isVip,
+            vipLabel: vipLabel,
+            fansMedalName: fansMedalName,
+            fansMedalLevel: fansMedalLevel,
+            location: location,
+            pictures: pictures,
+            emotes: emotes,
+            previewReplies: previewReplies,
+            note: note
+        )
+    }
+
+    public func withPinned(_ pinned: Bool) -> ReplyComment {
+        ReplyComment(
+            rpid: rpid,
+            oid: oid,
+            mid: mid,
+            root: root,
+            parent: parent,
+            dialog: dialog,
+            uname: uname,
+            avatar: avatar,
+            message: message,
+            like: like,
+            ctime: ctime,
+            replyCount: replyCount,
+            isLiked: isLiked,
+            isHated: isHated,
+            isUpLiked: isUpLiked,
+            isPinned: pinned,
+            isUpAuthor: isUpAuthor,
+            memberLevel: memberLevel,
+            isVip: isVip,
+            vipLabel: vipLabel,
+            fansMedalName: fansMedalName,
+            fansMedalLevel: fansMedalLevel,
+            location: location,
+            pictures: pictures,
+            emotes: emotes,
+            previewReplies: previewReplies,
+            note: note
         )
     }
 
@@ -647,6 +812,7 @@ public struct ReplyComment: Sendable, Equatable, Identifiable {
             mid: mid,
             root: root,
             parent: parent,
+            dialog: dialog,
             uname: uname,
             avatar: avatar,
             message: message,
@@ -654,12 +820,20 @@ public struct ReplyComment: Sendable, Equatable, Identifiable {
             ctime: ctime,
             replyCount: max(0, count),
             isLiked: isLiked,
+            isHated: isHated,
             isUpLiked: isUpLiked,
             isPinned: isPinned,
+            isUpAuthor: isUpAuthor,
+            memberLevel: memberLevel,
+            isVip: isVip,
+            vipLabel: vipLabel,
+            fansMedalName: fansMedalName,
+            fansMedalLevel: fansMedalLevel,
             location: location,
             pictures: pictures,
             emotes: emotes,
-            previewReplies: previewReplies ?? self.previewReplies
+            previewReplies: previewReplies ?? self.previewReplies,
+            note: note
         )
     }
 }

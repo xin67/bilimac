@@ -25,6 +25,7 @@ final class LiveFeedViewModel {
     var mode: LiveFeedMode = .recommend
     var rooms: [LiveRoomCard] = []
     var areaGroups: [LiveAreaGroup] = []
+    var favAreas: [LiveAreaItem] = []
     var selectedParentGroupId: Int?
     var selectedArea: LiveAreaItem?
     var sortTags: [LiveSortTag] = []
@@ -115,8 +116,7 @@ final class LiveFeedViewModel {
     }
 
     func loadAreasIfNeeded() async {
-        guard areaGroups.isEmpty else { return }
-        if let fetched = try? await liveService.fetchAreas() {
+        if areaGroups.isEmpty, let fetched = try? await liveService.fetchAreas() {
             areaGroups = fetched
             if selectedParentGroupId == nil {
                 selectedParentGroupId = fetched.first?.id
@@ -124,6 +124,23 @@ final class LiveFeedViewModel {
             if selectedArea == nil {
                 selectedArea = fetched.first?.areas.first
             }
+        }
+        if favAreas.isEmpty, let favs = try? await liveService.fetchFavAreaTags() {
+            favAreas = favs
+        }
+    }
+
+    func toggleFavArea(_ area: LiveAreaItem) async {
+        let previous = favAreas
+        if let idx = favAreas.firstIndex(where: { $0.id == area.id }) {
+            favAreas.remove(at: idx)
+        } else {
+            favAreas.append(area)
+        }
+        do {
+            try await liveService.setFavAreaTags(ids: favAreas.map(\.id))
+        } catch {
+            favAreas = previous
         }
     }
 
@@ -333,10 +350,14 @@ struct LiveFeedScreen: View {
         .sheet(isPresented: $isShowingAllAreasSheet) {
             LiveAllAreasSheetView(
                 groups: viewModel.areaGroups,
+                favAreas: viewModel.favAreas,
                 selectedAreaId: viewModel.selectedArea?.id,
                 onSelect: { area in
                     isShowingAllAreasSheet = false
                     Task { await viewModel.selectArea(area) }
+                },
+                onToggleFav: { area in
+                    Task { await viewModel.toggleFavArea(area) }
                 }
             )
         }
@@ -566,8 +587,8 @@ struct LiveFeedScreen: View {
                     .frame(height: 28)
 
                     if !viewModel.sortTags.isEmpty {
-                        HStack(spacing: 2) {
-                            ForEach(viewModel.sortTags.prefix(4)) { tag in
+                        let sortTagsRow = HStack(spacing: 2) {
+                            ForEach(viewModel.sortTags) { tag in
                                 let current = viewModel.selectedSortType ?? ""
                                 let isSelected = (tag.sortType == current)
                                     || (current.isEmpty && tag == viewModel.sortTags.first)
@@ -602,6 +623,19 @@ struct LiveFeedScreen: View {
                             }
                         }
                         .padding(2)
+
+                        Group {
+                            if viewModel.sortTags.count <= 4 {
+                                sortTagsRow
+                            } else {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    sortTagsRow
+                                        .biliHideEnclosingScrollbars()
+                                }
+                                .scrollIndicators(.never)
+                                .frame(maxWidth: 280)
+                            }
+                        }
                         .frame(height: 28)
                         .biliGlass(.regular, in: Capsule(), interactive: true)
                     }
@@ -617,9 +651,13 @@ struct LiveFeedScreen: View {
 private struct LiveAllAreasSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let groups: [LiveAreaGroup]
+    let favAreas: [LiveAreaItem]
     let selectedAreaId: Int?
     let onSelect: (LiveAreaItem) -> Void
+    let onToggleFav: (LiveAreaItem) -> Void
     @State private var query = ""
+
+    private var favIds: Set<Int> { Set(favAreas.map(\.id)) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -636,6 +674,23 @@ private struct LiveAllAreasSheetView: View {
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: BiliSpacing.lg) {
                     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if trimmed.isEmpty && !favAreas.isEmpty {
+                        VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+                            Label("常用分区", systemImage: "star.fill")
+                                .biliFont(.sectionTitle)
+                                .foregroundStyle(.primary)
+
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: 112, maximum: 150), spacing: 10)],
+                                spacing: 10
+                            ) {
+                                ForEach(favAreas) { area in
+                                    areaCard(area)
+                                }
+                            }
+                        }
+                    }
+
                     ForEach(groups) { group in
                         let filtered = trimmed.isEmpty
                             ? group.areas
@@ -651,34 +706,7 @@ private struct LiveAllAreasSheetView: View {
                                     spacing: 10
                                 ) {
                                     ForEach(filtered) { area in
-                                        let isSelected = area.id == selectedAreaId
-                                        Button {
-                                            onSelect(area)
-                                        } label: {
-                                            VStack(spacing: 6) {
-                                                if !area.pic.isEmpty {
-                                                    BiliCachedImage(urlString: area.pic, contentMode: .fit, variant: .thumbnail) {
-                                                        Image(systemName: "dot.radiowaves.left.and.right")
-                                                            .foregroundStyle(.secondary)
-                                                    }
-                                                    .frame(width: 34, height: 34)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                                } else {
-                                                    Image(systemName: "dot.radiowaves.left.and.right")
-                                                        .frame(width: 34, height: 34)
-                                                        .foregroundStyle(.secondary)
-                                                }
-                                                Text(area.name)
-                                                    .biliFont(.meta)
-                                                    .foregroundStyle(isSelected ? Color.accentColor : .primary)
-                                                    .lineLimit(1)
-                                            }
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 8)
-                                            .padding(.horizontal, 6)
-                                            .biliCardSurface(cornerRadius: 10, isHovered: isSelected)
-                                        }
-                                        .buttonStyle(.plain)
+                                        areaCard(area)
                                     }
                                 }
                             }
@@ -690,11 +718,55 @@ private struct LiveAllAreasSheetView: View {
         }
         .frame(width: 680, height: 540)
     }
+
+    private func areaCard(_ area: LiveAreaItem) -> some View {
+        let isSelected = area.id == selectedAreaId
+        let isFav = favIds.contains(area.id)
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                onSelect(area)
+            } label: {
+                VStack(spacing: 6) {
+                    if !area.pic.isEmpty {
+                        BiliCachedImage(urlString: area.pic, contentMode: .fit, variant: .thumbnail) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(width: 34, height: 34)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    } else {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                            .frame(width: 34, height: 34)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(area.name)
+                        .biliFont(.meta)
+                        .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .padding(.horizontal, 6)
+                .biliCardSurface(cornerRadius: 10, isHovered: isSelected)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                onToggleFav(area)
+            } label: {
+                Image(systemName: isFav ? "star.fill" : "star")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isFav ? BiliPalette.biliPink : .secondary.opacity(0.65))
+                    .padding(6)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isFav ? "移出常用分区" : "加入常用分区")
+        }
+    }
 }
 
 private struct LiveRoomCardView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
     let room: LiveRoomCard
 
     var body: some View {
@@ -707,20 +779,6 @@ private struct LiveRoomCardView: View {
                             urlString: room.cover,
                             placeholderSymbol: "dot.radiowaves.left.and.right"
                         )
-                        .scaleEffect(isHovered && !reduceMotion ? 1.035 : 1.0)
-                        .animation(.easeOut(duration: 0.18), value: isHovered)
-                    }
-                    .overlay {
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isHovered ? 0.18 : 0.0),
-                                Color.clear,
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        .animation(.easeOut(duration: 0.18), value: isHovered)
-                        .allowsHitTesting(false)
                     }
                     .clipped()
 
@@ -763,9 +821,9 @@ private struct LiveRoomCardView: View {
             }
         }
         .padding(6)
-        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: isHovered)
-        .onHover { hovering in
-            isHovered = hovering
+        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
+        .overlay {
+            BiliCardHoverOverlay(cornerRadius: BiliRadius.card)
         }
     }
 }
@@ -969,6 +1027,7 @@ final class LiveRoomDetailViewModel {
     let client: BiliClient
     let settings: AppSettings
     let liveService: LiveService
+    let traceService: LiveTraceService
     let extrasService: LiveRoomExtrasService
     let spaceService: SpaceService
     private let danmakuClient = LiveDanmakuClient()
@@ -1008,13 +1067,20 @@ final class LiveRoomDetailViewModel {
     var livePopularity: Int = 0
     var liveWatchedText: String = ""
     var liveStatusOverride: Int?
+    var liveTitleOverride: String?
     var draftDanmaku = ""
     var isSendingDanmaku = false
     var isAutoScrollPaused = false
+    var shieldKeywords: [String] = []
+    var shieldUids: Set<Int64> = []
+    var replyTargetMid: Int64?
+    var replyTargetDmid: String?
+    var replyTargetName: String?
 
     private var isDisappeared = false
     private var activeReloadTask: Task<Void, Never>?
     private var danmakuListenTask: Task<Void, Never>?
+    private var heartbeatTask: Task<Void, Never>?
     private var timerTask: Task<Void, Never>?
     private var videoOutput: AVPlayerItemVideoOutput?
     private let ciContext = CIContext()
@@ -1025,11 +1091,15 @@ final class LiveRoomDetailViewModel {
         self.settings = settings
         self.seedRoom = seedRoom
         self.liveService = LiveService(client: client)
+        self.traceService = LiveTraceService(client: client)
         self.extrasService = LiveRoomExtrasService(client: client)
         self.spaceService = SpaceService(client: client)
     }
 
     var displayTitle: String {
+        if let override = liveTitleOverride, !override.isEmpty {
+            return override
+        }
         if let title = detail?.title, !title.isEmpty {
             return title
         }
@@ -1110,7 +1180,8 @@ final class LiveRoomDetailViewModel {
             async let streamTask = liveService.fetchRoomPlayInfo(
                 roomId: seedRoom.roomId,
                 qn: selectedQn,
-                preferredCDNHost: settings.liveCDNPreference
+                preferredCDNHost: settings.liveCDNPreference,
+                onlyAudio: isAudioOnlyMode
             )
             let fetchedDetail = try? await detailTask
             let info = try await streamTask
@@ -1122,11 +1193,21 @@ final class LiveRoomDetailViewModel {
             applyStream(info)
             let targetRoomId = fetchedDetail?.roomId ?? seedRoom.roomId
             startLiveDanmakuStream(roomId: targetRoomId)
+            if info.isLive {
+                startLiveHeartbeatLoop(
+                    roomId: targetRoomId,
+                    parentAreaId: fetchedDetail?.parentAreaId ?? 0,
+                    areaId: fetchedDetail?.areaId ?? 0
+                )
+            }
             Task { [weak self] in
-                await self?.loadEmoticonsIfNeeded(roomId: targetRoomId)
-                await self?.loadContributionRank()
-                await self?.loadAnchorFollowState()
-                await self?.autoWearAnchorMedalIfNeeded()
+                guard let self else { return }
+                try? await self.liveService.reportRoomEntry(roomId: targetRoomId)
+                await self.loadShieldRulesAndPrefetch(roomId: targetRoomId)
+                await self.loadEmoticonsIfNeeded(roomId: targetRoomId)
+                await self.loadContributionRank()
+                await self.loadAnchorFollowState()
+                await self.autoWearAnchorMedalIfNeeded()
             }
         } catch is CancellationError {
             return
@@ -1278,7 +1359,8 @@ final class LiveRoomDetailViewModel {
             let info = try await liveService.fetchRoomPlayInfo(
                 roomId: seedRoom.roomId,
                 qn: selectedQn,
-                preferredCDNHost: settings.liveCDNPreference
+                preferredCDNHost: settings.liveCDNPreference,
+                onlyAudio: isAudioOnlyMode
             )
             guard !isDisappeared, !Task.isCancelled else { return }
             applyStream(info)
@@ -1318,7 +1400,15 @@ final class LiveRoomDetailViewModel {
 
     func toggleAudioOnlyMode() {
         isAudioOnlyMode.toggle()
+        applyAudioOnlyTrackState()
         toastCenter.show(isAudioOnlyMode ? "已切换为仅听音频" : "已恢复直播画面", systemImage: isAudioOnlyMode ? "headphones" : "tv")
+    }
+
+    private func applyAudioOnlyTrackState() {
+        guard let item = player.currentItem else { return }
+        for track in item.tracks where track.assetTrack?.mediaType == .video {
+            track.isEnabled = !isAudioOnlyMode
+        }
     }
 
     func toggleFloatingWindow() {
@@ -1389,11 +1479,89 @@ final class LiveRoomDetailViewModel {
         }
     }
 
+    func updateShieldRules(keywords: [String], uids: Set<Int64>) {
+        shieldKeywords = keywords.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        shieldUids = uids
+        liveMessages.removeAll { isBlockedDanmaku(text: $0.text, uid: $0.uid) }
+    }
+
+    private func isBlockedDanmaku(text: String, uid: Int64) -> Bool {
+        if uid > 0 && shieldUids.contains(uid) {
+            return true
+        }
+        guard !shieldKeywords.isEmpty else { return false }
+        let lower = text.lowercased()
+        return shieldKeywords.contains { kw in
+            let k = kw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !k.isEmpty && lower.contains(k)
+        }
+    }
+
+    private func loadShieldRulesAndPrefetch(roomId: Int64) async {
+        if let config = try? await liveService.fetchLiveUserRoomConfig(roomId: roomId) {
+            updateShieldRules(
+                keywords: config.shieldKeywords,
+                uids: Set(config.shieldUsers.map(\.uid))
+            )
+        }
+        async let historyTask = liveService.fetchHistoryDanmaku(roomId: roomId)
+        async let scTask = liveService.fetchSuperChatMessages(roomId: roomId)
+        let history = (try? await historyTask) ?? []
+        let activeSCs = (try? await scTask) ?? []
+        guard !isDisappeared, !Task.isCancelled else { return }
+        if liveMessages.isEmpty && !history.isEmpty {
+            for msg in history where !isBlockedDanmaku(text: msg.text, uid: msg.uid) {
+                appendLiveMessage(msg)
+            }
+        }
+        if !activeSCs.isEmpty {
+            for sc in activeSCs where !sc.isExpired() {
+                if !superChats.contains(where: { $0.id == sc.id }) {
+                    superChats.append(sc)
+                }
+            }
+        }
+    }
+
+    func setReplyTarget(from msg: LiveDanmakuChatMessage) {
+        replyTargetMid = msg.uid > 0 ? msg.uid : nil
+        replyTargetDmid = msg.dmid.isEmpty ? nil : msg.dmid
+        replyTargetName = msg.uname
+    }
+
+    func clearReplyTarget() {
+        replyTargetMid = nil
+        replyTargetDmid = nil
+        replyTargetName = nil
+    }
+
+    func reportSuperChat(_ sc: LiveSuperChatItem, reason: String = "违规内容", reasonId: Int = 1) async {
+        let targetRoomId = detail?.roomId ?? seedRoom.roomId
+        do {
+            try await liveService.reportSuperChat(
+                id: sc.id,
+                roomId: targetRoomId,
+                uid: sc.uid,
+                message: sc.message,
+                reason: reason,
+                reasonId: reasonId,
+                token: sc.token,
+                ts: sc.startTime > 0 ? sc.startTime : Int64(Date().timeIntervalSince1970)
+            )
+            toastCenter.show("已提交醒目留言举报", systemImage: "flag.fill")
+        } catch BiliAPIError.unauthenticated {
+            toastCenter.show("请先登录后再举报", systemImage: "person.crop.circle.badge.exclamationmark")
+        } catch {
+            toastCenter.show("举报失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+        }
+    }
+
     func shieldUser(uid: Int64, uname: String) async {
         guard uid > 0 else { return }
         let targetRoomId = detail?.roomId ?? seedRoom.roomId
         do {
             try await liveService.setLiveShieldUser(uid: uid, roomId: targetRoomId, shield: true)
+            shieldUids.insert(uid)
             liveMessages.removeAll { $0.uid == uid }
             toastCenter.show("已屏蔽用户「\(uname)」", systemImage: "hand.raised.fill")
         } catch BiliAPIError.unauthenticated {
@@ -1410,10 +1578,20 @@ final class LiveRoomDetailViewModel {
         defer { isSendingDanmaku = false }
 
         let targetRoomId = detail?.roomId ?? seedRoom.roomId
+        let rMid = replyTargetMid
+        let rDmid = replyTargetDmid
+        let rName = replyTargetName
         do {
-            try await liveService.sendLiveDanmaku(roomId: targetRoomId, message: trimmed)
+            try await liveService.sendLiveDanmaku(
+                roomId: targetRoomId,
+                message: trimmed,
+                replyMid: rMid,
+                replayDmid: rDmid,
+                replyUname: rName
+            )
             draftDanmaku = ""
-            let msg = LiveDanmakuChatMessage(uname: "我", text: trimmed)
+            clearReplyTarget()
+            let msg = LiveDanmakuChatMessage(uname: "我", text: trimmed, replyName: rName ?? "")
             appendLiveMessage(msg)
             screenDanmakuController.enqueue(msg, speedMultiplier: danmakuSpeedMultiplier)
             toastCenter.show("弹幕已发送", systemImage: "paperplane.fill")
@@ -1430,6 +1608,8 @@ final class LiveRoomDetailViewModel {
         activeReloadTask = nil
         danmakuListenTask?.cancel()
         danmakuListenTask = nil
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
         timerTask?.cancel()
         timerTask = nil
         let wsClient = danmakuClient
@@ -1438,6 +1618,42 @@ final class LiveRoomDetailViewModel {
         screenDanmakuController.clear()
         player.pause()
         player.replaceCurrentItem(with: nil)
+    }
+
+    private func startLiveHeartbeatLoop(roomId: Int64, parentAreaId: Int, areaId: Int) {
+        heartbeatTask?.cancel()
+        let anchorRuid = displayUID
+        heartbeatTask = Task { [weak self] in
+            guard let self else { return }
+            let buvid = (try? await self.client.router.resolvedBuvid(for: .heartbeat)) ?? ""
+            let deviceUUID = UUID().uuidString.lowercased()
+            var seqId = 0
+            var previous: LiveTraceHeartbeatResult? = nil
+
+            while !Task.isCancelled {
+                guard !self.isDisappeared else { return }
+                if !self.isLive {
+                    try? await Task.sleep(for: .seconds(60))
+                    continue
+                }
+                var sleepSeconds = 60
+                if let result = try? await self.traceService.sendHeartbeat(
+                    roomId: roomId,
+                    ruid: anchorRuid,
+                    parentAreaId: parentAreaId,
+                    areaId: areaId,
+                    seqId: seqId,
+                    buvid: buvid,
+                    deviceUUID: deviceUUID,
+                    previous: previous
+                ) {
+                    previous = result
+                    seqId += 1
+                    sleepSeconds = max(15, result.heartbeatInterval)
+                }
+                try? await Task.sleep(for: .seconds(sleepSeconds))
+            }
+        }
     }
 
     private func startClockLoop() {
@@ -1463,6 +1679,13 @@ final class LiveRoomDetailViewModel {
             }
         } else {
             elapsedLiveDurationText = ""
+        }
+
+        if !superChats.isEmpty {
+            let now = Date()
+            if superChats.contains(where: { $0.isExpired(at: now) }) {
+                superChats.removeAll { $0.isExpired(at: now) }
+            }
         }
 
         if let endDate = sleepTimerEndDate {
@@ -1510,14 +1733,21 @@ final class LiveRoomDetailViewModel {
                         }
                     case let .liveStatusChanged(status):
                         liveStatusOverride = status
+                    case let .roomTitleChanged(newTitle):
+                        liveTitleOverride = newTitle
                     case let .danmaku(msg):
+                        guard !isBlockedDanmaku(text: msg.text, uid: msg.uid) else { continue }
                         appendLiveMessage(msg)
                         screenDanmakuController.enqueue(msg, speedMultiplier: danmakuSpeedMultiplier)
                     case let .superChat(sc):
+                        superChats.removeAll { $0.id == sc.id }
                         superChats.insert(sc, at: 0)
                         if superChats.count > 20 {
                             superChats = Array(superChats.prefix(20))
                         }
+                    case let .superChatDeleted(ids):
+                        let idSet = Set(ids)
+                        superChats.removeAll { idSet.contains($0.id) }
                     case .disconnected:
                         isDanmakuConnected = false
                     }
@@ -1578,6 +1808,12 @@ final class LiveRoomDetailViewModel {
         player.isMuted = isMuted
         player.play()
         isPlaying = true
+        if isAudioOnlyMode {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(450))
+                self?.applyAudioOnlyTrackState()
+            }
+        }
     }
 }
 
@@ -1607,6 +1843,7 @@ struct LiveRoomDetailView: View {
     @State private var isPresentingLiveTools = false
     @State private var liveToolsInitialTab: LiveAdvancedToolsSheetView.Tab = .emoticons
     @State private var isPresentingLiveExtras = false
+    @State private var isPresentingShareToWhisper = false
     @State private var liveExtrasInitialTab: LiveExtrasSheetView.Tab = .rank
     @State private var isShowingDanmakuSettings = false
     @State private var isShowingPlaybackInfo = false
@@ -1647,6 +1884,13 @@ struct LiveRoomDetailView: View {
             VStack(spacing: 6) {
                 piliAnchorHeaderBar
                 fullHeightPlayerCanvas
+                    .overlay {
+                        if !isPlayerFullscreen {
+                            Color.clear
+                                .allowsHitTesting(false)
+                                .biliToastHost(center: viewModel.toastCenter)
+                        }
+                    }
             }
             .padding(.leading, 8)
             .padding(.trailing, isInspectorPresented ? 2 : 8)
@@ -1732,7 +1976,10 @@ struct LiveRoomDetailView: View {
             LiveAdvancedToolsSheetView(
                 roomId: viewModel.detail?.roomId ?? viewModel.seedRoom.roomId,
                 service: viewModel.liveService,
-                initialTab: liveToolsInitialTab
+                initialTab: liveToolsInitialTab,
+                onShieldRulesChanged: { keywords, uids in
+                    viewModel.updateShieldRules(keywords: keywords, uids: uids)
+                }
             )
         }
         .sheet(isPresented: $isPresentingLiveExtras) {
@@ -1741,6 +1988,21 @@ struct LiveRoomDetailView: View {
                 anchorUid: viewModel.displayUID,
                 client: viewModel.client,
                 initialTab: liveExtrasInitialTab
+            )
+        }
+        .sheet(isPresented: $isPresentingShareToWhisper) {
+            ShareToWhisperSheetView(
+                client: viewModel.client,
+                payload: ShareToWhisperPayload(
+                    shareType: .live,
+                    title: viewModel.displayTitle,
+                    cover: viewModel.displayCover,
+                    author: viewModel.displayUname,
+                    shareURL: viewModel.roomURLString
+                ),
+                onSent: { msg in
+                    viewModel.toastCenter.show(msg, systemImage: "paperplane.fill")
+                }
             )
         }
         .toolbar {
@@ -1765,7 +2027,6 @@ struct LiveRoomDetailView: View {
         }
         .background(WindowLevelSetterView(isFloating: viewModel.isFloatingWindow))
         .focusedSceneValue(\.playbackCommandTarget, makeLiveCommandTarget())
-        .biliToastHost(center: viewModel.toastCenter)
         .navigationTitle(viewModel.displayTitle)
         .onAppear {
             viewModel.danmakuSpeedMultiplier = liveDanmakuSpeed
@@ -1822,7 +2083,7 @@ struct LiveRoomDetailView: View {
                         }
                     } label: {
                         let count = viewModel.rankMembers.count
-                        Text(count > 0 ? "高能观众(\(count))" : "高能观众")
+                        Label(count > 0 ? "\(count)" : "高能榜", systemImage: "flame.fill")
                             .biliFont(.badge)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 7)
@@ -1902,6 +2163,12 @@ struct LiveRoomDetailView: View {
                     viewModel.copyRoomLink()
                 } label: {
                     Label("复制链接", systemImage: "doc.on.doc")
+                }
+
+                Button {
+                    isPresentingShareToWhisper = true
+                } label: {
+                    Label("私信分享给好友", systemImage: "paperplane")
                 }
 
                 Button {
@@ -2645,7 +2912,18 @@ struct LiveRoomDetailView: View {
     // MARK: - Right Liquid Glass Live Chat & Rank Inspector (PiliPlus Compact Pill Bubbles)
 
     private var liveChatInspector: some View {
-        VStack(spacing: 0) {
+        Group {
+            switch activeInspectorTab {
+            case .chat:
+                chatTabContent
+            case .superChat:
+                superChatTabContent
+            case .rank:
+                rankTabContent
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .biliSafeAreaBar(edge: .top, spacing: 0) {
             HStack(spacing: 8) {
                 BiliFilterChipBar(
                     options: [
@@ -2669,27 +2947,16 @@ struct LiveRoomDetailView: View {
             }
             .padding(.horizontal, 10)
             .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.bottom, 6)
             .onChange(of: activeInspectorTab) { _, newTab in
                 if newTab == .rank && viewModel.rankMembers.isEmpty {
                     Task { await viewModel.loadContributionRank() }
                 }
             }
-
-            Divider().opacity(0.30)
-
-            switch activeInspectorTab {
-            case .chat:
-                chatTabContent
-            case .superChat:
-                superChatTabContent
-            case .rank:
-                rankTabContent
-            }
-
+        }
+        .biliSafeAreaBar(edge: .bottom, spacing: 0) {
             liveComposerBar
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var chatTabContent: some View {
@@ -2720,6 +2987,7 @@ struct LiveRoomDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .scrollIndicators(.hidden)
+                .biliScrollEdgeEffect(.soft, for: .all)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 6).onChanged { _ in
                         viewModel.isAutoScrollPaused = true
@@ -2801,7 +3069,6 @@ struct LiveRoomDetailView: View {
 
                 (prefix + reply + content)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
             }
         }
         .padding(.horizontal, 10)
@@ -2830,9 +3097,10 @@ struct LiveRoomDetailView: View {
             }
 
             Button {
-                viewModel.draftDanmaku = "@\(msg.uname) "
+                viewModel.setReplyTarget(from: msg)
+                isDanmakuInputFocused = true
             } label: {
-                Label("@\(msg.uname)", systemImage: "at")
+                Label("回复 @\(msg.uname)", systemImage: "arrowshape.turn.up.left")
             }
 
             if msg.uid > 0 {
@@ -2862,29 +3130,65 @@ struct LiveRoomDetailView: View {
                         .padding(.vertical, 40)
                 } else {
                     ForEach(viewModel.superChats) { sc in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
+                        let accent = Color(liveHex: sc.backgroundColorHex)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                if !sc.face.isEmpty {
+                                    BiliAvatarView(urlString: sc.face, size: 22)
+                                }
                                 Text(sc.uname)
                                     .biliFont(.controlLabel)
                                     .fontWeight(.semibold)
-                                Spacer()
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if let remaining = sc.remainingSeconds(), remaining > 0 {
+                                    Text("\(remaining)s")
+                                        .biliFont(.badge)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white.opacity(0.82))
+                                }
                                 Text("¥\(sc.price)")
                                     .biliFont(.metric)
                                     .fontWeight(.bold)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.black.opacity(0.22), in: Capsule())
                             }
                             Text(sc.message)
                                 .biliFont(.meta)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .foregroundStyle(.white)
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(BiliPalette.biliPink.opacity(0.88), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(accent.opacity(0.86), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.65)
+                                .allowsHitTesting(false)
+                        }
+                        .contextMenu {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(sc.message, forType: .string)
+                                viewModel.toastCenter.show("已复制醒目留言", systemImage: "doc.on.doc")
+                            } label: {
+                                Label("复制留言", systemImage: "doc.on.doc")
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                Task { await viewModel.reportSuperChat(sc) }
+                            } label: {
+                                Label("举报醒目留言", systemImage: "flag")
+                            }
+                        }
                     }
                 }
             }
             .padding(10)
         }
         .scrollIndicators(.hidden)
+        .biliScrollEdgeEffect(.soft, for: .all)
         .frame(maxHeight: .infinity)
     }
 
@@ -2980,6 +3284,7 @@ struct LiveRoomDetailView: View {
                     .padding(10)
                 }
                 .scrollIndicators(.hidden)
+                .biliScrollEdgeEffect(.soft, for: .all)
             }
         }
         .frame(maxHeight: .infinity)
@@ -2988,108 +3293,130 @@ struct LiveRoomDetailView: View {
     /// PiliPlus-style floating bottom Liquid Glass composer bar:
     /// [Danmaku toggle] [Medal badge] [发送弹幕…] [Like] [Emote]
     private var liveComposerBar: some View {
-        HStack(spacing: 7) {
-            Button {
-                isLiveDanmakuEnabled.toggle()
-            } label: {
-                Image(systemName: isLiveDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isLiveDanmakuEnabled ? Color.accentColor : .secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(isLiveDanmakuEnabled ? "关闭屏幕弹幕" : "开启屏幕弹幕")
-
-            Button {
-                liveExtrasInitialTab = .medals
-                isPresentingLiveExtras = true
-            } label: {
-                Text("勋章")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(BiliPalette.hairlineHover, lineWidth: 0.8)
+        VStack(alignment: .leading, spacing: 6) {
+            if let replyName = viewModel.replyTargetName {
+                HStack(spacing: 6) {
+                    Label("回复 @\(replyName)", systemImage: "arrowshape.turn.up.left.fill")
+                        .biliFont(.badge)
+                        .foregroundStyle(BiliPalette.biliPink)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        viewModel.clearReplyTarget()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
                     }
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("查看或切换佩戴粉丝勋章")
-
-            TextField("发送弹幕", text: $viewModel.draftDanmaku)
-                .textFieldStyle(.plain)
-                .biliFont(.meta)
-                .focused($isDanmakuInputFocused)
-                .onSubmit {
-                    Task { await viewModel.sendDanmaku() }
+                    .buttonStyle(.plain)
+                    .help("取消回复")
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(BiliPalette.biliPink.opacity(0.12), in: Capsule())
+                .padding(.horizontal, 8)
+            }
 
-            if !viewModel.draftDanmaku.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            HStack(spacing: 7) {
                 Button {
-                    Task { await viewModel.sendDanmaku() }
+                    isLiveDanmakuEnabled.toggle()
                 } label: {
-                    if viewModel.isSendingDanmaku {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "paperplane.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                }
-                .biliGlassButton(prominent: true)
-                .buttonBorderShape(.capsule)
-                .controlSize(.mini)
-                .disabled(viewModel.isSendingDanmaku)
-            }
-
-            Button {
-                triggerLike()
-            } label: {
-                HStack(spacing: 2) {
-                    Image(systemName: likeComboCount > 0 ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    Image(systemName: isLiveDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(likeComboCount > 0 ? BiliPalette.biliPink : .secondary)
-                    if likeComboCount > 0 {
-                        Text("×\(likeComboCount)")
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(BiliPalette.biliPink)
-                    }
+                        .foregroundStyle(isLiveDanmakuEnabled ? Color.accentColor : .secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 2)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("连续点击可批量点赞")
+                .buttonStyle(.plain)
+                .help(isLiveDanmakuEnabled ? "关闭屏幕弹幕" : "开启屏幕弹幕")
 
-            Button {
-                isShowingEmotePopover.toggle()
-            } label: {
-                Image(systemName: "face.smiling")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
+                Button {
+                    liveExtrasInitialTab = .medals
+                    isPresentingLiveExtras = true
+                } label: {
+                    Image(systemName: "rosette")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("查看或切换佩戴粉丝勋章")
+
+                TextField(viewModel.replyTargetName.map { "回复 @\($0)…" } ?? "发送弹幕", text: $viewModel.draftDanmaku)
+                    .textFieldStyle(.plain)
+                    .biliFont(.meta)
+                    .focused($isDanmakuInputFocused)
+                    .onSubmit {
+                        Task { await viewModel.sendDanmaku() }
+                    }
+
+                if !viewModel.draftDanmaku.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        Task { await viewModel.sendDanmaku() }
+                    } label: {
+                        if viewModel.isSendingDanmaku {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "paperplane.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                    }
+                    .biliGlassButton(prominent: true)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.mini)
+                    .disabled(viewModel.isSendingDanmaku)
+                }
+
+                Button {
+                    triggerLike()
+                } label: {
+                    HStack(spacing: 2) {
+                        Image(systemName: likeComboCount > 0 ? "hand.thumbsup.fill" : "hand.thumbsup")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(likeComboCount > 0 ? BiliPalette.biliPink : .secondary)
+                        if likeComboCount > 0 {
+                            Text("×\(likeComboCount)")
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(BiliPalette.biliPink)
+                        }
+                    }
+                    .padding(.horizontal, 2)
                     .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("连续点击可批量点赞")
+
+                Button {
+                    isShowingEmotePopover.toggle()
+                } label: {
+                    Image(systemName: "face.smiling")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("发送直播表情")
+                .popover(isPresented: $isShowingEmotePopover) {
+                    inlineEmotePopover
+                }
             }
-            .buttonStyle(.plain)
-            .help("发送直播表情")
-            .popover(isPresented: $isShowingEmotePopover) {
-                inlineEmotePopover
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(BiliPalette.hairline, lineWidth: 0.65)
+                    .allowsHitTesting(false)
             }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(BiliPalette.hairline, lineWidth: 0.65)
-                .allowsHitTesting(false)
-        }
-        .padding(8)
+        .padding(.top, viewModel.replyTargetName == nil ? 8 : 4)
     }
 
     private var inlineEmotePopover: some View {
@@ -3127,25 +3454,38 @@ struct LiveRoomDetailView: View {
                 ScrollView(showsIndicators: false) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 6)], spacing: 6) {
                         ForEach(activeEmotes) { emote in
+                            let unlocked = emote.isOfficial
                             Button {
                                 isShowingEmotePopover = false
                                 Task { await viewModel.sendEmoticon(emote) }
                             } label: {
-                                VStack(spacing: 2) {
-                                    if !emote.url.isEmpty {
-                                        BiliCachedImage(urlString: emote.url, contentMode: .fit, variant: .thumbnail) {
-                                            Color.secondary.opacity(0.15)
+                                ZStack(alignment: .topTrailing) {
+                                    VStack(spacing: 2) {
+                                        if !emote.url.isEmpty {
+                                            BiliCachedImage(urlString: emote.url, contentMode: .fit, variant: .thumbnail) {
+                                                Color.secondary.opacity(0.15)
+                                            }
+                                            .frame(width: 34, height: 34)
                                         }
-                                        .frame(width: 34, height: 34)
+                                        Text(emote.emoji)
+                                            .font(.system(size: 10))
+                                            .lineLimit(1)
                                     }
-                                    Text(emote.emoji)
-                                        .font(.system(size: 10))
-                                        .lineLimit(1)
+                                    .padding(4)
+                                    .opacity(unlocked ? 1.0 : 0.42)
+
+                                    if !unlocked {
+                                        Image(systemName: "lock.fill")
+                                            .font(.system(size: 8, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(3)
+                                    }
                                 }
-                                .padding(4)
                                 .background(BiliPalette.subtleFill, in: RoundedRectangle(cornerRadius: 6))
                             }
                             .buttonStyle(.plain)
+                            .disabled(!unlocked)
+                            .help(unlocked ? emote.emoji : "\(emote.emoji)（粉丝/舰长专属未解锁）")
                         }
                     }
                 }

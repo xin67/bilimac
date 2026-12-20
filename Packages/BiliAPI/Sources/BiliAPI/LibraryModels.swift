@@ -150,7 +150,11 @@ public struct DynamicFeedItem: Sendable, Equatable, Hashable, Identifiable {
     public let opusJumpURL: String
     public let articleCvId: Int64
     public let hasFullOpus: Bool
+    public let topicId: Int64
     public let topicName: String
+    public let voteId: Int64
+    public let voteTitle: String
+    public let isTop: Bool
     public let emotes: [String: ReplyCommentEmote]
     public let video: VideoCardItem?
     public let liveRoom: LiveRoomCard?
@@ -220,7 +224,11 @@ public struct DynamicFeedItem: Sendable, Equatable, Hashable, Identifiable {
         opusJumpURL: String = "",
         articleCvId: Int64 = 0,
         hasFullOpus: Bool = false,
+        topicId: Int64 = 0,
         topicName: String = "",
+        voteId: Int64 = 0,
+        voteTitle: String = "",
+        isTop: Bool = false,
         emotes: [String: ReplyCommentEmote] = [:],
         video: VideoCardItem? = nil,
         liveRoom: LiveRoomCard? = nil,
@@ -242,7 +250,11 @@ public struct DynamicFeedItem: Sendable, Equatable, Hashable, Identifiable {
         self.opusJumpURL = opusJumpURL
         self.articleCvId = articleCvId
         self.hasFullOpus = hasFullOpus
+        self.topicId = topicId
         self.topicName = topicName
+        self.voteId = voteId
+        self.voteTitle = voteTitle
+        self.isTop = isTop
         self.emotes = emotes
         self.video = video
         self.liveRoom = liveRoom

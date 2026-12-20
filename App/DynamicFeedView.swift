@@ -18,6 +18,7 @@ final class DynamicFeedViewModel {
     var isLoadingUpList = false
     var temporarilyBlockedMids: Set<Int64> = []
     var likeOverrides: [String: (liked: Bool, count: Int64)] = [:]
+    var forwardOverrides: [String: Int64] = [:]
 
     var items: [DynamicFeedItem] = []
     var nextOffset = ""
@@ -79,6 +80,58 @@ final class DynamicFeedViewModel {
 
     func likeState(for item: DynamicFeedItem) -> (liked: Bool, count: Int64) {
         likeOverrides[item.idStr] ?? (item.isLiked, item.likeCount)
+    }
+
+    func forwardCount(for item: DynamicFeedItem) -> Int64 {
+        forwardOverrides[item.idStr] ?? item.forwardCount
+    }
+
+    func recordRepost(for item: DynamicFeedItem) {
+        forwardOverrides[item.idStr] = forwardCount(for: item) + 1
+    }
+
+    func deleteDynamic(_ item: DynamicFeedItem) async {
+        do {
+            try await dynamicService.removeDynamic(dynIdStr: item.idStr)
+            items.removeAll { $0.idStr == item.idStr }
+            cachedPages.removeAll()
+            toastCenter.show("已删除动态", systemImage: "trash")
+        } catch BiliAPIError.unauthenticated {
+            toastCenter.show("请先登录后再删除动态", systemImage: "person.crop.circle.badge.exclamationmark")
+        } catch {
+            toastCenter.show("删除失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+        }
+    }
+
+    func toggleTopDynamic(_ item: DynamicFeedItem) async {
+        let nextTop = !item.isTop
+        do {
+            try await dynamicService.setTopDynamic(dynIdStr: item.idStr, isTop: nextTop)
+            toastCenter.show(nextTop ? "已置顶动态" : "已取消置顶", systemImage: nextTop ? "pin.fill" : "pin.slash")
+            await refresh(includeUpList: false)
+        } catch BiliAPIError.unauthenticated {
+            toastCenter.show("请先登录后再操作", systemImage: "person.crop.circle.badge.exclamationmark")
+        } catch {
+            toastCenter.show("操作失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+        }
+    }
+
+    func editDynamic(_ item: DynamicFeedItem, newText: String) async -> Bool {
+        let topic: DynamicTopicItem? = (item.topicId > 0 && !item.topicName.isEmpty)
+            ? DynamicTopicItem(id: item.topicId, name: item.topicName)
+            : nil
+        do {
+            try await dynamicService.editDynamic(dynIdStr: item.idStr, text: newText, topic: topic)
+            toastCenter.show("动态已更新", systemImage: "checkmark.circle.fill")
+            await refresh(includeUpList: false)
+            return true
+        } catch BiliAPIError.unauthenticated {
+            toastCenter.show("请先登录后再编辑动态", systemImage: "person.crop.circle.badge.exclamationmark")
+            return false
+        } catch {
+            toastCenter.show("编辑失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+            return false
+        }
     }
 
     func toggleLike(for item: DynamicFeedItem) async {
@@ -303,7 +356,11 @@ struct DynamicFeedScreen: View {
     @State private var repostTargetItem: DynamicFeedItem? = nil
     @State private var repostDraft = ""
     @State private var isReposting = false
-    @State private var measuredCardHeights: [String: CGFloat] = [:]
+    @State private var deleteTargetItem: DynamicFeedItem? = nil
+    @State private var editTargetItem: DynamicFeedItem? = nil
+    @State private var reportTargetItem: DynamicFeedItem? = nil
+    @State private var shareToWhisperTarget: ShareToWhisperPayload? = nil
+    @State private var topicSheetTarget: DynamicTopicItem? = nil
     @State private var feedContentWidth: CGFloat = 960
 
     var body: some View {
@@ -343,6 +400,57 @@ struct DynamicFeedScreen: View {
             TopicPlazaSheetView(
                 service: DynamicAdvancedService(client: viewModel.dynamicService.client)
             )
+        }
+        .sheet(item: $topicSheetTarget) { topic in
+            TopicPlazaSheetView(
+                service: DynamicAdvancedService(client: viewModel.dynamicService.client),
+                initialTopic: topic
+            )
+        }
+        .sheet(item: $editTargetItem) { target in
+            DynamicEditSheetView(initialText: target.text) { newText in
+                await viewModel.editDynamic(target, newText: newText)
+            }
+        }
+        .sheet(item: $reportTargetItem) { target in
+            BiliContentReportSheetView(
+                client: viewModel.dynamicService.client,
+                target: .dynamic(
+                    mid: target.author.mid,
+                    dynamicId: target.idStr,
+                    title: target.author.name
+                ),
+                onSubmitted: { msg in
+                    viewModel.toastCenter.show(msg, systemImage: "flag.fill")
+                }
+            )
+        }
+        .sheet(item: $shareToWhisperTarget) { payload in
+            ShareToWhisperSheetView(
+                client: viewModel.dynamicService.client,
+                payload: payload,
+                onSent: { msg in
+                    viewModel.toastCenter.show(msg, systemImage: "paperplane.fill")
+                }
+            )
+        }
+        .alert(
+            "删除动态",
+            isPresented: Binding(
+                get: { deleteTargetItem != nil },
+                set: { if !$0 { deleteTargetItem = nil } }
+            ),
+            presenting: deleteTargetItem
+        ) { target in
+            Button("取消", role: .cancel) {
+                deleteTargetItem = nil
+            }
+            Button("删除", role: .destructive) {
+                deleteTargetItem = nil
+                Task { await viewModel.deleteDynamic(target) }
+            }
+        } message: { _ in
+            Text("确定要删除这条动态吗？删除后无法恢复。")
         }
         .sheet(item: $repostTargetItem) { target in
             DynamicRepostSheetView(
@@ -413,10 +521,12 @@ struct DynamicFeedScreen: View {
                 origDynIdStr: target.idStr,
                 content: repostDraft
             )
+            viewModel.recordRepost(for: target)
             repostDraft = ""
             repostTargetItem = nil
             viewModel.toastCenter.show("已转发动态", systemImage: "arrow.2.squarepath")
             viewModel.scheduleAntiFraudCheck(dynamicId: newDynId)
+            await viewModel.refresh(includeUpList: false)
         } catch BiliAPIError.unauthenticated {
             viewModel.toastCenter.show("请先登录后再转发动态", systemImage: "person.crop.circle.badge.exclamationmark")
         } catch {
@@ -705,15 +815,13 @@ struct DynamicFeedScreen: View {
                         if columnCount > 1 {
                             let columns = Self.balancedWaterfallColumns(
                                 items: viewModel.visibleItems,
-                                columnCount: columnCount,
-                                heights: measuredCardHeights
+                                columnCount: columnCount
                             )
                             HStack(alignment: .top, spacing: BiliSpacing.md) {
                                 ForEach(0..<columnCount, id: \.self) { colIdx in
                                     LazyVStack(alignment: .leading, spacing: BiliSpacing.md) {
                                         ForEach(columns[colIdx]) { item in
                                             dynamicCard(for: item, isWideColumn: true)
-                                                .background(heightReader(for: item.id))
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .top)
@@ -722,19 +830,6 @@ struct DynamicFeedScreen: View {
                             .padding(BiliSpacing.md)
                             .frame(maxWidth: 1680)
                             .frame(maxWidth: .infinity)
-                            .onPreferenceChange(DynamicCardHeightsKey.self) { updated in
-                                var merged = measuredCardHeights
-                                var changed = false
-                                for (id, height) in updated where height > 0 {
-                                    if abs((merged[id] ?? 0) - height) > 6 {
-                                        merged[id] = height
-                                        changed = true
-                                    }
-                                }
-                                if changed {
-                                    measuredCardHeights = merged
-                                }
-                            }
                         } else {
                             LazyVStack(alignment: .leading, spacing: BiliSpacing.md) {
                                 ForEach(viewModel.visibleItems) { item in
@@ -818,11 +913,15 @@ struct DynamicFeedScreen: View {
 
     private func dynamicCard(for item: DynamicFeedItem, isWideColumn: Bool) -> some View {
         let like = viewModel.likeState(for: item)
+        let isOwn = currentUserMid > 0 && item.author.mid == currentUserMid
         return DynamicItemCardView(
             item: item,
+            client: viewModel.dynamicService.client,
             isWideColumn: isWideColumn,
+            isOwnDynamic: isOwn,
             isLiked: like.liked,
             likeCount: like.count,
+            forwardCount: viewModel.forwardCount(for: item),
             onToggleLike: {
                 Task { await viewModel.toggleLike(for: item) }
             },
@@ -839,22 +938,44 @@ struct DynamicFeedScreen: View {
                 NSPasteboard.general.setString(url, forType: .string)
                 viewModel.toastCenter.show("已复制动态链接", systemImage: "doc.on.doc")
             },
+            onShareToWhisper: {
+                let titleText = item.video?.title
+                    ?? (!item.opusTitle.isEmpty ? item.opusTitle : String(item.text.prefix(40)))
+                let url = "\(BiliHost.web)/opus/\(item.idStr)"
+                shareToWhisperTarget = ShareToWhisperPayload(
+                    shareType: item.video != nil ? .video : .dynamic,
+                    aid: item.video?.aid ?? 0,
+                    bvid: item.video?.bvid ?? "",
+                    title: titleText.isEmpty ? "\(item.author.name) 的动态" : titleText,
+                    cover: item.video?.pic ?? item.images.first ?? "",
+                    author: item.author.name,
+                    shareURL: url
+                )
+            },
             onBlockUp: {
                 viewModel.blockTemporarily(mid: item.author.mid, name: item.author.name)
+            },
+            onEdit: {
+                editTargetItem = item
+            },
+            onToggleTop: {
+                Task { await viewModel.toggleTopDynamic(item) }
+            },
+            onDelete: {
+                deleteTargetItem = item
+            },
+            onReport: {
+                reportTargetItem = item
+            },
+            onTapTopic: { topic in
+                topicSheetTarget = topic
             }
         )
     }
 
-    private func heightReader(for id: String) -> some View {
-        GeometryReader { geo in
-            Color.clear.preference(key: DynamicCardHeightsKey.self, value: [id: geo.size.height])
-        }
-    }
-
     private static func balancedWaterfallColumns(
         items: [DynamicFeedItem],
-        columnCount: Int,
-        heights: [String: CGFloat]
+        columnCount: Int
     ) -> [[DynamicFeedItem]] {
         let count = max(1, columnCount)
         var columns = Array(repeating: [DynamicFeedItem](), count: count)
@@ -865,7 +986,7 @@ struct DynamicFeedScreen: View {
             for idx in 1..<count where totals[idx] < totals[minIndex] {
                 minIndex = idx
             }
-            let estimated = heights[item.id] ?? estimateCardHeight(for: item)
+            let estimated = estimateCardHeight(for: item)
             columns[minIndex].append(item)
             totals[minIndex] += estimated + BiliSpacing.md
         }
@@ -893,29 +1014,34 @@ struct DynamicFeedScreen: View {
     }
 }
 
-private struct DynamicCardHeightsKey: PreferenceKey {
-    static let defaultValue: [String: CGFloat] = [:]
-    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
 // MARK: - PiliPlus + Liquid Glass Dynamic Card (Reusing VideoCardView)
 
 struct DynamicItemCardView: View {
-    @State private var isHovered = false
     @State private var isTextExpanded = false
     @State private var previewMedia: DynamicMediaPreviewItem? = nil
 
     let item: DynamicFeedItem
+    var client: BiliClient? = nil
     var isWideColumn: Bool = false
+    var isOwnDynamic: Bool = false
     var isLiked: Bool = false
     var likeCount: Int64 = 0
+    var forwardCount: Int64? = nil
     var onToggleLike: (() -> Void)? = nil
     var onRepost: (() -> Void)? = nil
     var onAddWatchLater: ((VideoCardItem) -> Void)? = nil
     var onCopyLink: (() -> Void)? = nil
+    var onShareToWhisper: (() -> Void)? = nil
     var onBlockUp: (() -> Void)? = nil
+    var onEdit: (() -> Void)? = nil
+    var onToggleTop: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
+    var onReport: (() -> Void)? = nil
+    var onTapTopic: ((DynamicTopicItem) -> Void)? = nil
+
+    private var displayedForwardCount: Int64 {
+        forwardCount ?? item.forwardCount
+    }
 
     private var needsExpandToggle: Bool {
         item.text.count > 120 || item.text.components(separatedBy: .newlines).count > 4
@@ -958,12 +1084,52 @@ struct DynamicItemCardView: View {
                         }
                     }
 
-                    if item.author.mid > 0, let onBlockUp {
-                        Divider()
-                        Button(role: .destructive) {
-                            onBlockUp()
+                    if let onShareToWhisper {
+                        Button {
+                            onShareToWhisper()
                         } label: {
-                            Label("临时屏蔽：\(item.author.name.isEmpty ? "该 UP 主" : item.author.name)", systemImage: "eye.slash")
+                            Label("私信分享给好友", systemImage: "paperplane")
+                        }
+                    }
+
+                    if isOwnDynamic {
+                        Divider()
+                        if let onEdit {
+                            Button {
+                                onEdit()
+                            } label: {
+                                Label("编辑动态", systemImage: "pencil")
+                            }
+                        }
+                        if let onToggleTop {
+                            Button {
+                                onToggleTop()
+                            } label: {
+                                Label(item.isTop ? "取消置顶" : "置顶动态", systemImage: item.isTop ? "pin.slash" : "pin")
+                            }
+                        }
+                        if let onDelete {
+                            Button(role: .destructive) {
+                                onDelete()
+                            } label: {
+                                Label("删除动态", systemImage: "trash")
+                            }
+                        }
+                    } else if item.author.mid > 0 {
+                        Divider()
+                        if let onBlockUp {
+                            Button(role: .destructive) {
+                                onBlockUp()
+                            } label: {
+                                Label("临时屏蔽：\(item.author.name.isEmpty ? "该 UP 主" : item.author.name)", systemImage: "eye.slash")
+                            }
+                        }
+                        if let onReport {
+                            Button(role: .destructive) {
+                                onReport()
+                            } label: {
+                                Label("举报动态", systemImage: "exclamationmark.bubble")
+                            }
                         }
                     }
                 } label: {
@@ -971,10 +1137,7 @@ struct DynamicItemCardView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 26, height: 24)
-                        .background(
-                            Color.primary.opacity(isHovered ? 0.08 : 0.001),
-                            in: Circle()
-                        )
+                        .contentShape(Circle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -982,19 +1145,25 @@ struct DynamicItemCardView: View {
                 .help("更多操作")
             }
 
-            // # Topic Pill (PiliPlus style)
+            // # Topic Pill (PiliPlus style, clickable)
             if !item.topicName.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "number")
-                        .font(.system(size: 10, weight: .bold))
-                    Text(item.topicName)
-                        .biliFont(.badge)
-                        .lineLimit(1)
+                Button {
+                    onTapTopic?(DynamicTopicItem(id: item.topicId, name: item.topicName))
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "number")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(item.topicName)
+                            .biliFont(.badge)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
                 }
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                .buttonStyle(.plain)
+                .help("查看话题 #\(item.topicName) 动态")
             }
 
             if item.isArticleOpus {
@@ -1022,6 +1191,15 @@ struct DynamicItemCardView: View {
                     }
                 }
 
+                if item.voteId > 0, let client {
+                    DynamicVoteCardView(
+                        voteId: item.voteId,
+                        initialTitle: item.voteTitle,
+                        dynamicId: item.idStr,
+                        client: client
+                    )
+                }
+
                 // Reused VideoCardView for Video / PGC posts
                 if let video = item.video {
                     NavigationLink(value: video) {
@@ -1037,18 +1215,26 @@ struct DynamicItemCardView: View {
                 }
 
                 if !item.images.isEmpty {
+                    let previewCount = min(6, item.images.count)
+                    let overflowCount = max(0, item.images.count - 6)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: BiliSpacing.sm) {
-                            ForEach(item.images.prefix(6), id: \.self) { imageURL in
+                            ForEach(0..<previewCount, id: \.self) { idx in
+                                let imageURL = item.images[idx]
                                 let liveURL = item.livePhotoURLs[imageURL]
                                 DynamicImageThumbnailButton(
                                     imageURL: imageURL,
                                     liveVideoURL: liveURL,
                                     width: 120,
                                     height: 120,
-                                    cornerRadius: 8
+                                    cornerRadius: 8,
+                                    extraCountBadge: (idx == 5 && overflowCount > 0) ? overflowCount : 0
                                 ) {
-                                    previewMedia = DynamicMediaPreviewItem(imageURL: imageURL, liveVideoURL: liveURL)
+                                    previewMedia = DynamicMediaPreviewItem(
+                                        images: item.images,
+                                        livePhotoURLs: item.livePhotoURLs,
+                                        initialIndex: idx
+                                    )
                                 }
                             }
                         }
@@ -1069,7 +1255,7 @@ struct DynamicItemCardView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.2.squarepath")
                             .font(.system(size: 12))
-                        Text(item.forwardCount > 0 ? BiliNumberFormatter.formatCount(item.forwardCount) : "转发")
+                        Text(displayedForwardCount > 0 ? BiliNumberFormatter.formatCount(displayedForwardCount) : "转发")
                             .biliFont(.metric)
                     }
                     .foregroundStyle(.secondary)
@@ -1111,8 +1297,10 @@ struct DynamicItemCardView: View {
             }
         }
         .padding(BiliSpacing.md)
-        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: isHovered)
-        .onHover { isHovered = $0 }
+        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
+        .overlay {
+            BiliCardHoverOverlay(cornerRadius: BiliRadius.card)
+        }
         .sheet(item: $previewMedia) { media in
             DynamicMediaPreviewSheetView(media: media)
         }
@@ -1176,9 +1364,19 @@ struct DynamicItemCardView: View {
             BiliAvatarView(urlString: item.author.face, size: 32)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.author.name.isEmpty ? "UP 主" : item.author.name)
-                    .biliFont(.rowTitle)
-                    .foregroundStyle(BiliPalette.biliPink)
+                HStack(spacing: 5) {
+                    Text(item.author.name.isEmpty ? "UP 主" : item.author.name)
+                        .biliFont(.rowTitle)
+                        .foregroundStyle(BiliPalette.biliPink)
+                    if item.isTop {
+                        Text("置顶")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(BiliPalette.biliPink)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(BiliPalette.biliPink.opacity(0.14), in: Capsule())
+                    }
+                }
                 HStack(spacing: 5) {
                     if !item.author.pubTime.isEmpty {
                         Text(item.author.pubTime)
@@ -1283,24 +1481,28 @@ struct DynamicDetailView: View {
     @State private var isReposting = false
     @State private var isLikedDynamic: Bool
     @State private var likeCount: Int64
+    @State private var forwardCount: Int64
     @State private var antiFraudResult: AntiFraudCheckResult? = nil
     @State private var previewMedia: DynamicMediaPreviewItem? = nil
+    @State private var topicSheetTarget: DynamicTopicItem? = nil
     @State private var toastCenter = BiliToastCenter()
 
     private static let defaultInspectorWidth: Double = 390
     private static let minInspectorWidth: Double = 300
     private static let maxInspectorWidth: Double = 560
 
-    init(item: DynamicFeedItem, client: BiliClient, currentUserMid: Int64 = 0) {
+    init(item: DynamicFeedItem, client: BiliClient, settings: AppSettings? = nil, currentUserMid: Int64 = 0) {
         self.item = item
         self.client = client
         self.currentUserMid = currentUserMid
         _isLikedDynamic = State(initialValue: item.isLiked)
         _likeCount = State(initialValue: item.likeCount)
+        _forwardCount = State(initialValue: item.forwardCount)
         _commentsViewModel = State(
             initialValue: CommentsViewModel(
                 replyService: ReplyService(client: client),
-                replyType: item.commentType
+                replyType: item.commentType,
+                settings: settings
             )
         )
     }
@@ -1345,12 +1547,18 @@ struct DynamicDetailView: View {
                         }
 
                         if !item.topicName.isEmpty {
-                            Label(item.topicName, systemImage: "number")
-                                .biliFont(.badge)
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            Button {
+                                topicSheetTarget = DynamicTopicItem(id: item.topicId, name: item.topicName)
+                            } label: {
+                                Label(item.topicName, systemImage: "number")
+                                    .biliFont(.badge)
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("查看话题 #\(item.topicName) 动态")
                         }
 
                         if item.isArticleOpus {
@@ -1390,6 +1598,15 @@ struct DynamicDetailView: View {
                             .textSelection(.enabled)
                         }
 
+                        if item.voteId > 0 {
+                            DynamicVoteCardView(
+                                voteId: item.voteId,
+                                initialTitle: item.voteTitle,
+                                dynamicId: item.idStr,
+                                client: client
+                            )
+                        }
+
                         if let video = item.video {
                             NavigationLink(value: video) {
                                 VideoCardView(item: video)
@@ -1409,7 +1626,7 @@ struct DynamicDetailView: View {
                                 columns: [GridItem(.adaptive(minimum: 180, maximum: 280), spacing: BiliSpacing.sm)],
                                 spacing: BiliSpacing.sm
                             ) {
-                                ForEach(item.images, id: \.self) { imageURL in
+                                ForEach(Array(item.images.enumerated()), id: \.offset) { idx, imageURL in
                                     let liveURL = item.livePhotoURLs[imageURL]
                                     DynamicImageThumbnailButton(
                                         imageURL: imageURL,
@@ -1418,7 +1635,11 @@ struct DynamicDetailView: View {
                                         height: 180,
                                         cornerRadius: BiliRadius.thumb
                                     ) {
-                                        previewMedia = DynamicMediaPreviewItem(imageURL: imageURL, liveVideoURL: liveURL)
+                                        previewMedia = DynamicMediaPreviewItem(
+                                            images: item.images,
+                                            livePhotoURLs: item.livePhotoURLs,
+                                            initialIndex: idx
+                                        )
                                     }
                                 }
                             }
@@ -1535,6 +1756,12 @@ struct DynamicDetailView: View {
         .sheet(item: $previewMedia) { media in
             DynamicMediaPreviewSheetView(media: media)
         }
+        .sheet(item: $topicSheetTarget) { topic in
+            TopicPlazaSheetView(
+                service: DynamicAdvancedService(client: client),
+                initialTopic: topic
+            )
+        }
         .sheet(isPresented: $isPresentingRepostSheet) {
             DynamicRepostSheetView(
                 repostText: $repostText,
@@ -1569,6 +1796,7 @@ struct DynamicDetailView: View {
                 origDynIdStr: item.idStr,
                 content: repostText
             )
+            forwardCount += 1
             repostText = ""
             isPresentingRepostSheet = false
             toastCenter.show("已转发动态", systemImage: "arrow.2.squarepath")
@@ -1788,12 +2016,31 @@ private struct DynamicComposerSheetView: View {
     }
 }
 
-private struct DynamicMediaPreviewItem: Identifiable, Hashable {
+private struct DynamicMediaPreviewEntry: Identifiable, Hashable {
     let imageURL: String
     let liveVideoURL: String?
 
     var id: String {
         "\(imageURL)|\(liveVideoURL ?? "")"
+    }
+}
+
+private struct DynamicMediaPreviewItem: Identifiable, Hashable {
+    let entries: [DynamicMediaPreviewEntry]
+    let initialIndex: Int
+
+    var id: String {
+        "\(initialIndex)|\(entries.first?.id ?? "")|\(entries.count)"
+    }
+
+    init(imageURL: String, liveVideoURL: String? = nil) {
+        self.entries = [DynamicMediaPreviewEntry(imageURL: imageURL, liveVideoURL: liveVideoURL)]
+        self.initialIndex = 0
+    }
+
+    init(images: [String], livePhotoURLs: [String: String], initialIndex: Int) {
+        self.entries = images.map { DynamicMediaPreviewEntry(imageURL: $0, liveVideoURL: livePhotoURLs[$0]) }
+        self.initialIndex = min(max(0, initialIndex), max(0, images.count - 1))
     }
 }
 
@@ -1804,6 +2051,7 @@ private struct DynamicImageThumbnailButton: View {
     let width: CGFloat?
     let height: CGFloat
     let cornerRadius: CGFloat
+    var extraCountBadge: Int = 0
     let onTap: () -> Void
 
     var body: some View {
@@ -1828,10 +2076,21 @@ private struct DynamicImageThumbnailButton: View {
                         .background(Color.black.opacity(0.35), in: Capsule())
                         .padding(6)
                 }
+
+                if extraCountBadge > 0 {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Color.black.opacity(0.52))
+                        .frame(width: width, height: height)
+                        .overlay {
+                            Text("+\(extraCountBadge)")
+                                .font(.system(size: 20, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                        }
+                }
             }
         }
         .buttonStyle(.plain)
-        .help(previewLivePhoto && liveVideoURL != nil ? "点击预览实况照片" : "点击查看大图")
+        .help(extraCountBadge > 0 ? "点击查看全部图片" : (previewLivePhoto && liveVideoURL != nil ? "点击预览实况照片" : "点击查看大图"))
     }
 }
 
@@ -1839,25 +2098,352 @@ private struct DynamicMediaPreviewSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("bilimac.pref.previewLivePhoto") private var previewLivePhoto: Bool = true
     let media: DynamicMediaPreviewItem
+    @State private var currentIndex: Int
+
+    init(media: DynamicMediaPreviewItem) {
+        self.media = media
+        _currentIndex = State(initialValue: media.initialIndex)
+    }
+
+    private var currentEntry: DynamicMediaPreviewEntry {
+        guard !media.entries.isEmpty else {
+            return DynamicMediaPreviewEntry(imageURL: "", liveVideoURL: nil)
+        }
+        let safeIdx = min(max(0, currentIndex), media.entries.count - 1)
+        return media.entries[safeIdx]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BiliSpacing.md) {
-            BiliSheetHeader(
-                title: (previewLivePhoto && media.liveVideoURL != nil) ? "实况照片预览" : "图片预览",
-                onClose: { dismiss() }
-            )
+            HStack {
+                BiliSheetHeader(
+                    title: headerTitle,
+                    onClose: { dismiss() }
+                )
+            }
 
-            if previewLivePhoto, let liveURL = media.liveVideoURL {
-                LivePhotoPreviewView(staticImageURL: media.imageURL, liveVideoURL: liveURL)
-                    .frame(minWidth: 460, minHeight: 420)
-                    .clipShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
-            } else {
-                BiliCachedImage(urlString: media.imageURL)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(minWidth: 460, maxWidth: 760, minHeight: 360, maxHeight: 620)
-                    .clipShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+            ZStack {
+                Group {
+                    if previewLivePhoto, let liveURL = currentEntry.liveVideoURL {
+                        LivePhotoPreviewView(staticImageURL: currentEntry.imageURL, liveVideoURL: liveURL)
+                            .frame(minWidth: 500, maxWidth: 820, minHeight: 420, maxHeight: 620)
+                            .clipShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+                    } else {
+                        BiliCachedImage(urlString: currentEntry.imageURL)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(minWidth: 500, maxWidth: 820, minHeight: 380, maxHeight: 620)
+                            .clipShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+                    }
+                }
+                .id(currentEntry.id)
+
+                if media.entries.count > 1 {
+                    HStack {
+                        Button {
+                            goPrev()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 34, height: 34)
+                                .biliGlass(.regular, in: Circle(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(currentIndex <= 0)
+                        .opacity(currentIndex <= 0 ? 0.35 : 1)
+
+                        Spacer()
+
+                        Button {
+                            goNext()
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 34, height: 34)
+                                .biliGlass(.regular, in: Circle(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(currentIndex >= media.entries.count - 1)
+                        .opacity(currentIndex >= media.entries.count - 1 ? 0.35 : 1)
+                    }
+                    .padding(.horizontal, BiliSpacing.sm)
+                }
+            }
+
+            if media.entries.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: BiliSpacing.xs) {
+                        ForEach(Array(media.entries.enumerated()), id: \.offset) { idx, entry in
+                            Button {
+                                currentIndex = idx
+                            } label: {
+                                BiliCachedImage(urlString: entry.imageURL, contentMode: .fill)
+                                    .frame(width: 56, height: 56)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(
+                                                idx == currentIndex ? Color.accentColor : Color.clear,
+                                                lineWidth: 2.2
+                                            )
+                                    }
+                                    .opacity(idx == currentIndex ? 1 : 0.65)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
             }
         }
         .padding(BiliSpacing.lg)
+        .focusable()
+        .onKeyPress(.leftArrow) {
+            goPrev()
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            goNext()
+            return .handled
+        }
+    }
+
+    private var headerTitle: String {
+        let base = (previewLivePhoto && currentEntry.liveVideoURL != nil) ? "实况照片预览" : "图片预览"
+        if media.entries.count > 1 {
+            return "\(base)（\(currentIndex + 1) / \(media.entries.count)）"
+        }
+        return base
+    }
+
+    private func goPrev() {
+        if currentIndex > 0 { currentIndex -= 1 }
+    }
+
+    private func goNext() {
+        if currentIndex < media.entries.count - 1 { currentIndex += 1 }
+    }
+}
+
+private struct DynamicEditSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var isSubmitting = false
+    let onSubmit: (String) async -> Bool
+
+    init(initialText: String, onSubmit: @escaping (String) async -> Bool) {
+        _text = State(initialValue: initialText)
+        self.onSubmit = onSubmit
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BiliSpacing.md) {
+            BiliSheetHeader(title: "编辑动态", onClose: { dismiss() })
+
+            TextEditor(text: $text)
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: 140)
+                .padding(8)
+                .background(
+                    Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
+                )
+
+            HStack {
+                Text("\(text.count) 字")
+                    .biliFont(.metric)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(.bordered)
+                Button {
+                    Task {
+                        isSubmitting = true
+                        let ok = await onSubmit(text)
+                        isSubmitting = false
+                        if ok { dismiss() }
+                    }
+                } label: {
+                    if isSubmitting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("保存修改", systemImage: "checkmark")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
+            }
+        }
+        .padding(BiliSpacing.lg)
+        .frame(width: 480)
+    }
+}
+
+private struct DynamicVoteCardView: View {
+    let voteId: Int64
+    let initialTitle: String
+    let dynamicId: String
+    let client: BiliClient
+
+    @State private var detail: DynamicVoteDetail?
+    @State private var selectedIndices: Set<Int> = []
+    @State private var isLoading = false
+    @State private var isSubmitting = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(detail?.title ?? (initialTitle.isEmpty ? "动态投票" : initialTitle))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                Spacer()
+                if let detail {
+                    Text(detail.totalCount > 0 ? "\(detail.totalCount) 人参与" : "投票")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if isLoading && detail == nil {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("加载投票选项…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if let detail {
+                let showResults = detail.hasVoted || detail.isExpired
+                ForEach(detail.options) { option in
+                    let isChosen = selectedIndices.contains(option.index) || detail.myVotes.contains(option.index)
+                    let ratio = detail.totalCount > 0 ? Double(option.count) / Double(detail.totalCount) : 0
+
+                    Button {
+                        guard !showResults else { return }
+                        if detail.choiceCount <= 1 {
+                            selectedIndices = [option.index]
+                        } else if selectedIndices.contains(option.index) {
+                            selectedIndices.remove(option.index)
+                        } else if selectedIndices.count < detail.choiceCount {
+                            selectedIndices.insert(option.index)
+                        }
+                    } label: {
+                        ZStack(alignment: .leading) {
+                            if showResults {
+                                GeometryReader { proxy in
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill((detail.myVotes.contains(option.index) ? Color.accentColor : Color.secondary).opacity(0.16))
+                                        .frame(width: max(4, proxy.size.width * ratio))
+                                }
+                            }
+                            HStack(spacing: 8) {
+                                Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
+                                    .font(.caption)
+                                    .foregroundStyle(isChosen ? Color.accentColor : .secondary)
+                                Text(option.desc)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                Spacer()
+                                if showResults {
+                                    Text("\(Int((ratio * 100).rounded()))%")
+                                        .font(.caption2.monospacedDigit().weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                        .background(
+                            Color.primary.opacity(showResults ? 0.03 : 0.05),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(showResults)
+                }
+
+                if !showResults {
+                    HStack {
+                        if detail.choiceCount > 1 {
+                            Text("最多可选 \(detail.choiceCount) 项")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Button {
+                            Task { await submitVote() }
+                        } label: {
+                            if isSubmitting {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("提交投票")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(selectedIndices.isEmpty || isSubmitting)
+                    }
+                } else if detail.hasVoted {
+                    Text("已参与投票")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if detail.isExpired {
+                    Text("投票已结束")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color.primary.opacity(0.035),
+            in: RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        }
+        .task(id: voteId) {
+            await loadVoteInfo()
+        }
+    }
+
+    private func loadVoteInfo() async {
+        guard voteId > 0, detail == nil else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            detail = try await DynamicAdvancedService(client: client).fetchVoteInfo(voteId: voteId)
+        } catch {
+            errorMessage = "投票信息暂不可用"
+        }
+    }
+
+    private func submitVote() async {
+        guard !selectedIndices.isEmpty else { return }
+        isSubmitting = true
+        defer { isSubmitting = false }
+        do {
+            detail = try await DynamicAdvancedService(client: client).doVote(
+                voteId: voteId,
+                optionIndices: Array(selectedIndices).sorted(),
+                dynamicId: dynamicId
+            )
+            selectedIndices.removeAll()
+        } catch {
+            errorMessage = "投票失败：\(error.localizedDescription)"
+        }
     }
 }

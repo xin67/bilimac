@@ -226,8 +226,11 @@ final class MessagesViewModel {
 
     func selectSession(_ session: WhisperSession) {
         selectedSession = session
+        clearLocalUnread(for: session.talkerId)
         if let cached = cachedThreads[session.talkerId] {
             sessionMessages = cached
+            let lastSeq = cached.last?.msgSeqno ?? 0
+            Task { await ackSessionRead(session, ackSeqno: lastSeq) }
             return
         }
         Task { await loadThread(for: session, force: false) }
@@ -236,6 +239,7 @@ final class MessagesViewModel {
     func loadThread(for session: WhisperSession, force: Bool = true) async {
         if !force, let cached = cachedThreads[session.talkerId] {
             sessionMessages = cached
+            await ackSessionRead(session, ackSeqno: cached.last?.msgSeqno ?? 0)
             return
         }
         isLoadingThread = true
@@ -250,8 +254,62 @@ final class MessagesViewModel {
             if selectedSession?.talkerId == session.talkerId {
                 sessionMessages = fetched
             }
+            clearLocalUnread(for: session.talkerId)
+            await ackSessionRead(session, ackSeqno: fetched.last?.msgSeqno ?? 0)
         } catch {
             toastCenter.show("加载私信记录失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+        }
+    }
+
+    func removeSessionLocally(_ talkerId: Int64) {
+        sessions.removeAll { $0.talkerId == talkerId }
+        cachedThreads.removeValue(forKey: talkerId)
+        if selectedSession?.talkerId == talkerId {
+            selectedSession = sessions.first
+            sessionMessages = []
+            if let next = selectedSession {
+                Task { await loadThread(for: next, force: false) }
+            }
+        }
+    }
+
+    func deleteSession(_ session: WhisperSession) async {
+        do {
+            try await messageService.removeSession(talkerId: session.talkerId)
+            removeSessionLocally(session.talkerId)
+            toastCenter.show("已删除会话「\(session.talkerName)」", systemImage: "trash")
+        } catch {
+            toastCenter.show("删除会话失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle")
+        }
+    }
+
+    private func clearLocalUnread(for talkerId: Int64) {
+        if let idx = sessions.firstIndex(where: { $0.talkerId == talkerId }), sessions[idx].unreadCount > 0 {
+            let old = sessions[idx]
+            let updated = WhisperSession(
+                talkerId: old.talkerId,
+                sessionType: old.sessionType,
+                unreadCount: 0,
+                lastMessageText: old.lastMessageText,
+                lastTimestamp: old.lastTimestamp,
+                talkerName: old.talkerName,
+                talkerFace: old.talkerFace
+            )
+            sessions[idx] = updated
+            if selectedSession?.talkerId == talkerId {
+                selectedSession = updated
+            }
+        }
+    }
+
+    private func ackSessionRead(_ session: WhisperSession, ackSeqno: Int64) async {
+        try? await WhisperM26Service(client: messageService.client).markSessionRead(
+            talkerId: session.talkerId,
+            sessionType: session.sessionType,
+            ackSeqno: ackSeqno
+        )
+        if let refreshedSummary = try? await messageService.fetchUnreadSummary() {
+            unreadSummary = refreshedSummary
         }
     }
 
@@ -438,7 +496,11 @@ struct MessagesScreen: View {
                 WhisperSessionSettingsSheetView(
                     talkerUid: session.talkerId,
                     talkerName: session.talkerName,
-                    service: viewModel.messageService
+                    service: viewModel.messageService,
+                    onSessionDeleted: {
+                        viewModel.removeSessionLocally(session.talkerId)
+                        viewModel.toastCenter.show("已删除会话「\(session.talkerName)」", systemImage: "trash")
+                    }
                 )
             }
         }
@@ -523,6 +585,10 @@ struct MessagesScreen: View {
                                 viewModel.toastCenter.show("操作失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle")
                             }
                         }
+                    }
+                    Divider()
+                    Button("删除会话", role: .destructive) {
+                        Task { await viewModel.deleteSession(session) }
                     }
                 }
             }

@@ -35,7 +35,7 @@ public struct BiliCredentials: Sendable, Codable, Equatable, CustomStringConvert
     }
 
     public var isAnonymousOverride: Bool {
-        mid == 0 && (cookies["SESSDATA"] ?? "").isEmpty
+        mid == 0 && (cookies["SESSDATA"] ?? "").isEmpty && (accessKey ?? "").isEmpty
     }
 
     public static let anonymousOverride = BiliCredentials(

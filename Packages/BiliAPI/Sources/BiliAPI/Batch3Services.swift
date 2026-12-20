@@ -53,6 +53,51 @@ public struct MentionCandidateUser: Identifiable, Hashable, Sendable {
     }
 }
 
+public struct DynamicVoteOption: Identifiable, Hashable, Sendable {
+    public var id: Int { index }
+    public let index: Int
+    public let desc: String
+    public let count: Int64
+
+    public init(index: Int, desc: String, count: Int64 = 0) {
+        self.index = index
+        self.desc = desc
+        self.count = count
+    }
+}
+
+public struct DynamicVoteDetail: Identifiable, Hashable, Sendable {
+    public var id: Int64 { voteId }
+    public let voteId: Int64
+    public let title: String
+    public let choiceCount: Int
+    public let totalCount: Int64
+    public let endTime: Int64
+    public let options: [DynamicVoteOption]
+    public let myVotes: [Int]
+
+    public var hasVoted: Bool { !myVotes.isEmpty }
+    public var isExpired: Bool { endTime > 0 && Int64(Date().timeIntervalSince1970) > endTime }
+
+    public init(
+        voteId: Int64,
+        title: String,
+        choiceCount: Int = 1,
+        totalCount: Int64 = 0,
+        endTime: Int64 = 0,
+        options: [DynamicVoteOption] = [],
+        myVotes: [Int] = []
+    ) {
+        self.voteId = voteId
+        self.title = title
+        self.choiceCount = max(1, choiceCount)
+        self.totalCount = max(0, totalCount)
+        self.endTime = endTime
+        self.options = options
+        self.myVotes = myVotes
+    }
+}
+
 public struct DynamicAdvancedService: Sendable {
     public let client: BiliClient
 
@@ -121,13 +166,62 @@ public struct DynamicAdvancedService: Sendable {
         )
     }
 
+    /// 将包含 @用户名 的纯文本拆分为 B 站富文本内容节点（type: 1 纯文本 / type: 2 @提及）
+    private static func buildRichContentNodes(
+        text: String,
+        mentions: [MentionCandidateUser]
+    ) -> [[String: Any]] {
+        let validMentions = mentions
+            .filter { $0.mid > 0 && !$0.name.isEmpty }
+            .sorted { $0.name.count > $1.name.count }
+        guard !validMentions.isEmpty else {
+            return [["raw_text": text, "type": 1, "biz_id": ""]]
+        }
+
+        var nodes: [[String: Any]] = []
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            var earliestMatch: (range: Range<String.Index>, user: MentionCandidateUser)?
+            for user in validMentions {
+                let token = "@\(user.name)"
+                if let range = text.range(of: token, range: cursor..<text.endIndex) {
+                    if earliestMatch == nil || range.lowerBound < earliestMatch!.range.lowerBound {
+                        earliestMatch = (range, user)
+                    }
+                }
+            }
+            guard let match = earliestMatch else {
+                let tail = String(text[cursor...])
+                if !tail.isEmpty {
+                    nodes.append(["raw_text": tail, "type": 1, "biz_id": ""])
+                }
+                break
+            }
+            if match.range.lowerBound > cursor {
+                let prefix = String(text[cursor..<match.range.lowerBound])
+                nodes.append(["raw_text": prefix, "type": 1, "biz_id": ""])
+            }
+            nodes.append([
+                "raw_text": "@\(match.user.name) ",
+                "type": 2,
+                "biz_id": String(match.user.mid),
+            ])
+            cursor = match.range.upperBound
+            if cursor < text.endIndex && text[cursor] == " " {
+                cursor = text.index(after: cursor)
+            }
+        }
+        return nodes.isEmpty ? [["raw_text": text, "type": 1, "biz_id": ""]] : nodes
+    }
+
     public func createRichDynamic(
         text: String,
         pics: [UploadedBfsImage] = [],
         topic: DynamicTopicItem? = nil,
         voteId: Int64? = nil,
         reserveId: Int64? = nil,
-        publishTimeUnix: Int64? = nil
+        publishTimeUnix: Int64? = nil,
+        mentions: [MentionCandidateUser] = []
     ) async throws -> String {
         guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
             throw BiliAPIError.unauthenticated
@@ -136,11 +230,10 @@ public struct DynamicAdvancedService: Sendable {
             throw BiliAPIError.invalidURL
         }
 
+        let contentNodes = Self.buildRichContentNodes(text: text, mentions: mentions)
         var dynReq: [String: Any] = [
             "content": [
-                "contents": [
-                    ["raw_text": text, "type": 1, "biz_id": ""]
-                ]
+                "contents": contentNodes
             ],
             "scene": pics.isEmpty ? 1 : 2,
             "meta": ["app_meta": ["from": "create.dynamic.web", "mobi_app": "web"]],
@@ -393,6 +486,165 @@ public struct DynamicAdvancedService: Sendable {
             signing: .none
         )
         return payload.voteId ?? 0
+    }
+
+    /// 查询投票详情（对齐 PiliPlus Api.voteInfo）
+    public func fetchVoteInfo(voteId: Int64) async throws -> DynamicVoteDetail {
+        guard voteId > 0 else {
+            throw BiliAPIError.apiError(code: -400, message: "无效的投票 ID")
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/vote/vote_info") else {
+            throw BiliAPIError.invalidURL
+        }
+        struct Payload: Decodable, Sendable {
+            struct Opt: Decodable, Sendable {
+                let optIdx: Int?
+                let optDesc: String?
+                let cnt: Int64?
+                private enum CodingKeys: String, CodingKey {
+                    case optIdx = "opt_idx"
+                    case optDesc = "opt_desc"
+                    case cnt
+                }
+            }
+            struct Info: Decodable, Sendable {
+                let voteId: Int64?
+                let title: String?
+                let choiceCnt: Int?
+                let cnt: Int64?
+                let endTime: Int64?
+                let options: [Opt]?
+                let myVotes: [Int]?
+                private enum CodingKeys: String, CodingKey {
+                    case voteId = "vote_id"
+                    case title
+                    case choiceCnt = "choice_cnt"
+                    case cnt
+                    case endTime = "end_time"
+                    case options
+                    case myVotes = "my_votes"
+                }
+            }
+            let info: Info?
+            let myVotes: [Int]?
+            private enum CodingKeys: String, CodingKey {
+                case info
+                case myVotes = "my_votes"
+            }
+        }
+        let payload: Payload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: [SignedQueryItem(name: "vote_id", value: String(voteId))],
+            role: .main,
+            signing: .none
+        )
+        let info = payload.info
+        let opts = (info?.options ?? []).enumerated().map { idx, opt in
+            DynamicVoteOption(
+                index: opt.optIdx ?? (idx + 1),
+                desc: opt.optDesc ?? "选项 \(idx + 1)",
+                count: opt.cnt ?? 0
+            )
+        }
+        return DynamicVoteDetail(
+            voteId: info?.voteId ?? voteId,
+            title: info?.title ?? "动态投票",
+            choiceCount: max(1, info?.choiceCnt ?? 1),
+            totalCount: info?.cnt ?? opts.reduce(0) { $0 + $1.count },
+            endTime: info?.endTime ?? 0,
+            options: opts,
+            myVotes: payload.myVotes ?? info?.myVotes ?? []
+        )
+    }
+
+    /// 参与动态投票（对齐 PiliPlus Api.doVote）
+    public func doVote(
+        voteId: Int64,
+        optionIndices: [Int],
+        dynamicId: String = "",
+        anonymous: Bool = false
+    ) async throws -> DynamicVoteDetail {
+        guard voteId > 0, !optionIndices.isEmpty else {
+            throw BiliAPIError.apiError(code: -400, message: "请选择投票选项")
+        }
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/vote/do_vote") else {
+            throw BiliAPIError.invalidURL
+        }
+        let bodyObj: [String: Any] = [
+            "vote_id": voteId,
+            "votes": optionIndices,
+            "voter_uid": creds.mid,
+            "status": anonymous ? 1 : 0,
+            "op_bit": 0,
+            "dynamic_id": Int64(dynamicId) ?? 0,
+            "csrf_token": creds.csrf,
+            "csrf": creds.csrf,
+        ]
+        let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
+        struct DoVotePayload: Decodable, Sendable {
+            struct VoteInfo: Decodable, Sendable {
+                struct Opt: Decodable, Sendable {
+                    let optIdx: Int?
+                    let optDesc: String?
+                    let cnt: Int64?
+                    private enum CodingKeys: String, CodingKey {
+                        case optIdx = "opt_idx"
+                        case optDesc = "opt_desc"
+                        case cnt
+                    }
+                }
+                let voteId: Int64?
+                let title: String?
+                let choiceCnt: Int?
+                let cnt: Int64?
+                let endTime: Int64?
+                let options: [Opt]?
+                let myVotes: [Int]?
+                private enum CodingKeys: String, CodingKey {
+                    case voteId = "vote_id"
+                    case title
+                    case choiceCnt = "choice_cnt"
+                    case cnt
+                    case endTime = "end_time"
+                    case options
+                    case myVotes = "my_votes"
+                }
+            }
+            let voteInfo: VoteInfo?
+            private enum CodingKeys: String, CodingKey {
+                case voteInfo = "vote_info"
+            }
+        }
+        let payload: DoVotePayload = try await client.request(
+            url: url,
+            method: .post,
+            queryItems: [SignedQueryItem(name: "csrf", value: creds.csrf)],
+            headers: ["Content-Type": "application/json"],
+            body: bodyData,
+            role: .main,
+            signing: .none
+        )
+        let info = payload.voteInfo
+        let opts = (info?.options ?? []).enumerated().map { idx, opt in
+            DynamicVoteOption(
+                index: opt.optIdx ?? (idx + 1),
+                desc: opt.optDesc ?? "选项 \(idx + 1)",
+                count: opt.cnt ?? 0
+            )
+        }
+        return DynamicVoteDetail(
+            voteId: info?.voteId ?? voteId,
+            title: info?.title ?? "动态投票",
+            choiceCount: max(1, info?.choiceCnt ?? 1),
+            totalCount: info?.cnt ?? opts.reduce(0) { $0 + $1.count },
+            endTime: info?.endTime ?? 0,
+            options: opts,
+            myVotes: info?.myVotes ?? optionIndices
+        )
     }
 
     public func createReserve(title: String, livePlanStartTime: Int64) async throws -> Int64 {

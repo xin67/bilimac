@@ -333,9 +333,11 @@ struct UserSpaceView: View {
     private let currentUserMid: Int64
     private let onOpenVideo: ((VideoCardItem) -> Void)?
     private let onOpenPgc: ((PgcCardItem) -> Void)?
+    private let onOpenDynamic: ((DynamicFeedItem) -> Void)?
     @State private var isPresentingExtendedTabs = false
     @State private var isPresentingEditProfile = false
     @State private var isPresentingM27Extras = false
+    @State private var isPresentingReportUser = false
 
     private var isSelfSpace: Bool {
         currentUserMid > 0 && currentUserMid == viewModel.route.mid
@@ -346,12 +348,14 @@ struct UserSpaceView: View {
         client: BiliClient,
         currentUserMid: Int64 = 0,
         onOpenVideo: ((VideoCardItem) -> Void)? = nil,
-        onOpenPgc: ((PgcCardItem) -> Void)? = nil
+        onOpenPgc: ((PgcCardItem) -> Void)? = nil,
+        onOpenDynamic: ((DynamicFeedItem) -> Void)? = nil
     ) {
         _viewModel = State(initialValue: UserSpaceViewModel(route: route, client: client))
         self.currentUserMid = currentUserMid
         self.onOpenVideo = onOpenVideo
         self.onOpenPgc = onOpenPgc
+        self.onOpenDynamic = onOpenDynamic
     }
 
     var body: some View {
@@ -472,6 +476,9 @@ struct UserSpaceView: View {
                 },
                 onSelectPgc: { pgc in
                     onOpenPgc?(pgc)
+                },
+                onSelectDynamic: { dyn in
+                    onOpenDynamic?(dyn)
                 }
             )
         }
@@ -481,8 +488,18 @@ struct UserSpaceView: View {
                 uname: viewModel.displayName,
                 sign: viewModel.profile?.sign ?? "",
                 sex: viewModel.profile?.sex ?? "保密",
+                currentFaceURL: viewModel.displayFace,
                 onSaved: {
                     Task { await viewModel.loadProfile() }
+                }
+            )
+        }
+        .sheet(isPresented: $isPresentingReportUser) {
+            BiliContentReportSheetView(
+                client: viewModel.spaceService.client,
+                target: .user(mid: viewModel.route.mid, name: viewModel.displayName),
+                onSubmitted: { msg in
+                    viewModel.toastCenter.show(msg, systemImage: "flag.fill")
                 }
             )
         }
@@ -540,6 +557,8 @@ struct UserSpaceView: View {
                             Text("Lv.\(level)")
                                 .biliFont(.badge)
                                 .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(Color.accentColor.opacity(0.9), in: Capsule())
@@ -549,6 +568,8 @@ struct UserSpaceView: View {
                             Text("已拉黑")
                                 .biliFont(.badge)
                                 .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(Color.red.opacity(0.85), in: Capsule())
@@ -628,6 +649,12 @@ struct UserSpaceView: View {
                                         viewModel.isBlocked ? "取消拉黑" : "拉黑该 UP 主",
                                         systemImage: viewModel.isBlocked ? "hand.raised" : "hand.raised.slash"
                                     )
+                                }
+
+                                Button(role: .destructive) {
+                                    isPresentingReportUser = true
+                                } label: {
+                                    Label("举报该用户", systemImage: "flag")
                                 }
                             } label: {
                                 Image(systemName: "ellipsis.circle")

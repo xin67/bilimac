@@ -181,8 +181,8 @@ final class BiliImageCache {
 
     private init() {
         memoryCache.delegate = evictionTracker
-        memoryCache.countLimit = 80
-        memoryCache.totalCostLimit = 32 * 1024 * 1024 // 32 MB 轻量解码位图预算
+        memoryCache.countLimit = 240
+        memoryCache.totalCostLimit = 96 * 1024 * 1024 // 96 MB 解码位图缓存，减少滚动往返重复解码
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -496,7 +496,7 @@ extension View {
 struct BiliCoverPlaceholderView: View {
     @Environment(\.colorScheme) private var colorScheme
     var systemImage: String = "tv"
-    var showShimmer: Bool = true
+    var showShimmer: Bool = false
 
     var body: some View {
         ZStack {
@@ -514,7 +514,6 @@ struct BiliCoverPlaceholderView: View {
                         : Color.black.opacity(0.16)
                 )
         }
-        .biliShimmer(active: showShimmer)
     }
 }
 
@@ -667,7 +666,6 @@ struct BiliAvatarView: View {
                         .scaledToFit()
                         .foregroundStyle(.secondary.opacity(0.65))
                 }
-                .biliShimmer(active: !urlString.isEmpty)
             }
             if let image = resolvedImage {
                 Image(nsImage: image)

@@ -89,7 +89,7 @@ public struct ReplyM24Service: Sendable {
             let replies: [Item]?
         }
 
-        do {
+        func probeOnce() async throws -> AntiFraudCheckResult {
             let anonPayload: ProbePayload = try await client.request(
                 url: url,
                 method: .get,
@@ -111,6 +111,14 @@ public struct ReplyM24Service: Sendable {
                 return .shadowBanned
             }
             return .deleted
+        }
+
+        do {
+            let first = try await probeOnce()
+            if first == .visible { return .visible }
+            // Bilibili comment indexing can lag ~1s after post; retry once before flagging shadow-banned/deleted.
+            try? await Task.sleep(for: .milliseconds(1200))
+            return try await probeOnce()
         } catch {
             return .failed(error.localizedDescription)
         }
@@ -276,6 +284,10 @@ public struct CommentFilterPolicy: Sendable, Equatable {
 }
 
 public enum CommentFilterEngine {
+    public static let commercialMarkers: [String] = [
+        "广告", "推广", "带货", "领券", "券后", "好物推荐", "下单", "淘宝", "拼多多", "京东", "tb.cn", "jd.com", "pinduoduo", "b23.tv/cm",
+    ]
+
     public static func shouldBlock(
         message: String,
         policy: CommentFilterPolicy,
@@ -306,6 +318,10 @@ public enum CommentFilterEngine {
         }
 
         let lower = trimmed.lowercased()
+        if policy.blockCommercial && commercialMarkers.contains(where: { lower.contains($0) }) {
+            return true
+        }
+
         for kw in policy.blockedKeywords {
             let cleanKw = kw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if !cleanKw.isEmpty && lower.contains(cleanKw) {

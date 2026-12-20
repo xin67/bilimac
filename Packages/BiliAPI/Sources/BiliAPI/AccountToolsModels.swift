@@ -52,6 +52,7 @@ public struct FansMedalItem: Identifiable, Hashable, Sendable {
     public let targetName: String
     public let targetMid: Int64
     public let isLighted: Bool
+    public let isWearing: Bool
     public let intimacy: Int64
     public let nextIntimacy: Int64
 
@@ -62,6 +63,7 @@ public struct FansMedalItem: Identifiable, Hashable, Sendable {
         targetName: String,
         targetMid: Int64,
         isLighted: Bool = true,
+        isWearing: Bool = false,
         intimacy: Int64 = 0,
         nextIntimacy: Int64 = 0
     ) {
@@ -71,6 +73,7 @@ public struct FansMedalItem: Identifiable, Hashable, Sendable {
         self.targetName = targetName
         self.targetMid = targetMid
         self.isLighted = isLighted
+        self.isWearing = isWearing
         self.intimacy = intimacy
         self.nextIntimacy = nextIntimacy
     }

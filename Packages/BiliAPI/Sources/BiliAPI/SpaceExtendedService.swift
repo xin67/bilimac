@@ -415,6 +415,35 @@ public extension SpaceService {
         }
     }
 
+    func fetchAccountProfile() async throws -> UserAccountProfile {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/member/web/account") else {
+            throw BiliAPIError.invalidURL
+        }
+        struct AccountPayload: Decodable, Sendable {
+            let mid: Int64?
+            let uname: String?
+            let sign: String?
+            let sex: String?
+            let birthday: String?
+        }
+        let payload: AccountPayload = try await client.request(
+            url: url,
+            method: .get,
+            role: .main,
+            signing: .none
+        )
+        return UserAccountProfile(
+            mid: payload.mid ?? creds.mid,
+            uname: payload.uname ?? "",
+            sign: payload.sign ?? "",
+            sex: payload.sex ?? "保密",
+            birthday: payload.birthday ?? ""
+        )
+    }
+
     func updateUserProfile(uname: String, sign: String, sex: String, birthday: String) async throws {
         guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
             throw BiliAPIError.unauthenticated
@@ -443,5 +472,157 @@ public extension SpaceService {
         guard envelope.code == 0 else {
             throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
         }
+    }
+
+    func updateUserAvatar(imageData: Data, filename: String = "avatar.jpg") async throws {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/member/web/face/update?csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))") else {
+            throw BiliAPIError.invalidURL
+        }
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var body = Data()
+        func appendField(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\n".utf8))
+            body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
+            body.append(Data("\(value)\r\n".utf8))
+        }
+        appendField("dopost", "save")
+        appendField("DisplayRank", "10000")
+        let ext = (filename as NSString).pathExtension.lowercased()
+        let mime = ext == "png" ? "image/png" : "image/jpeg"
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"face\"; filename=\"\(filename)\"\r\n".utf8))
+        body.append(Data("Content-Type: \(mime)\r\n\r\n".utf8))
+        body.append(imageData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: ["Content-Type": "multipart/form-data; boundary=\(boundary)"],
+            body: body,
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    func reportUser(mid: Int64, reason: String, reasonV2: Int? = nil) async throws {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "https://space.bilibili.com/ajax/report/add") else {
+            throw BiliAPIError.invalidURL
+        }
+        var fields: [(String, String)] = [
+            ("mid", String(mid)),
+            ("reason", reason),
+            ("csrf", creds.csrf),
+        ]
+        if let reasonV2 {
+            fields.append(("reason_v2", String(reasonV2)))
+        }
+        let body = fields
+            .map { "\(BiliCrypto.rfc3986Encode($0.0))=\(BiliCrypto.rfc3986Encode($0.1))" }
+            .joined(separator: "&")
+
+        struct ReportMemberResp: Decodable, Sendable {
+            let status: Bool?
+            let data: String?
+            let message: String?
+        }
+        let (data, _) = try await client.sendRaw(
+            url: url,
+            method: .post,
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(body.utf8),
+            role: .main,
+            signing: .none
+        )
+        let decoded = try JSONDecoder().decode(ReportMemberResp.self, from: data)
+        guard decoded.status == true else {
+            throw BiliAPIError.apiError(code: -1, message: decoded.message ?? decoded.data ?? "举报提交失败")
+        }
+    }
+
+    func reportDynamic(mid: Int64, dynamicId: String, reasonType: Int, reasonDesc: String? = nil) async throws {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/dynamic/feed/dynamic_report/add?csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))") else {
+            throw BiliAPIError.invalidURL
+        }
+        var fields: [(String, String)] = [
+            ("accused_uid", String(mid)),
+            ("dynamic_id", dynamicId),
+            ("reason_type", String(reasonType)),
+        ]
+        if let reasonDesc, !reasonDesc.isEmpty {
+            fields.append(("reason_desc", reasonDesc))
+        }
+        let body = fields
+            .map { "\(BiliCrypto.rfc3986Encode($0.0))=\(BiliCrypto.rfc3986Encode($0.1))" }
+            .joined(separator: "&")
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(body.utf8),
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    func reportVideo(aid: Int64, reason: Int, desc: String = "") async throws {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/web-interface/appeal/v2/submit") else {
+            throw BiliAPIError.invalidURL
+        }
+        let fields: [(String, String)] = [
+            ("aid", String(aid)),
+            ("tid", String(reason)),
+            ("desc", desc),
+            ("attach", ""),
+            ("csrf", creds.csrf),
+        ]
+        let body = fields
+            .map { "\(BiliCrypto.rfc3986Encode($0.0))=\(BiliCrypto.rfc3986Encode($0.1))" }
+            .joined(separator: "&")
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(body.utf8),
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+}
+
+public struct UserAccountProfile: Sendable, Equatable {
+    public let mid: Int64
+    public let uname: String
+    public let sign: String
+    public let sex: String
+    public let birthday: String
+
+    public init(mid: Int64, uname: String, sign: String, sex: String, birthday: String) {
+        self.mid = mid
+        self.uname = uname
+        self.sign = sign
+        self.sex = sex
+        self.birthday = birthday
     }
 }

@@ -141,6 +141,76 @@ final class AuthSessionViewModel {
         }
     }
 
+    func sendNativeSmsCode(cid: String, tel: String) async -> (captchaKey: String?, recaptchaURL: String?) {
+        loginErrorMessage = nil
+        do {
+            _ = try? await authService.fetchPreCaptcha()
+            return try await authService.sendAppSmsCode(cid: cid, tel: tel)
+        } catch {
+            loginErrorMessage = "发送验证码失败：\(error.localizedDescription)"
+            return (nil, nil)
+        }
+    }
+
+    func loginWithNativeSms(captchaKey: String, cid: String, tel: String, code: String) async -> Bool {
+        guard !isSubmittingLogin else { return false }
+        isSubmittingLogin = true
+        loginErrorMessage = nil
+        defer { isSubmittingLogin = false }
+        do {
+            let role = loginTargetRole ?? .main
+            let creds = try await authService.loginByAppSms(
+                captchaKey: captchaKey,
+                tel: tel,
+                code: code,
+                cid: cid,
+                role: role
+            )
+            return await finishNativeAppLogin(creds: creds, targetRole: loginTargetRole)
+        } catch {
+            loginErrorMessage = "短信登录失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func loginWithNativePassword(username: String, password: String) async -> Bool {
+        guard !isSubmittingLogin else { return false }
+        isSubmittingLogin = true
+        loginErrorMessage = nil
+        defer { isSubmittingLogin = false }
+        do {
+            let role = loginTargetRole ?? .main
+            let creds = try await authService.loginByAppPassword(
+                username: username,
+                password: password,
+                role: role
+            )
+            return await finishNativeAppLogin(creds: creds, targetRole: loginTargetRole)
+        } catch {
+            loginErrorMessage = "密码登录失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func finishNativeAppLogin(creds: BiliCredentials, targetRole: AccountRole?) async -> Bool {
+        stopQRPolling()
+        if let targetRole {
+            _ = try? await client.router.activateBuvidIfNeeded(for: targetRole, using: client)
+        }
+        let navInfo = (try? await authService.fetchNavUserInfo(using: creds))
+        let resolvedUser = (navInfo?.isLogin == true)
+            ? navInfo!
+            : NavUserInfo(isLogin: true, mid: creds.mid, uname: "UID \(creds.mid)", face: "", vipStatus: 0, wbiImg: nil)
+        if targetRole == .main {
+            currentUser = resolvedUser
+        }
+        let callback = onLoginSuccess
+        onLoginSuccess = nil
+        isPresentingLoginSheet = false
+        callback?(targetRole, resolvedUser)
+        return true
+    }
+
     func logout() async {
         guard !isLoggingOut else { return }
         isLoggingOut = true
@@ -226,6 +296,15 @@ struct LoginSheetView: View {
     @State private var cookieInputText = ""
     @State private var webReloadToken = UUID()
     @State private var copiedQRFeedback = false
+    @State private var passwordSmsSubMode: Int = 0 // 0: 网页/极验, 1: 原生短信, 2: 原生密码
+    @State private var smsCid = "86"
+    @State private var smsTel = ""
+    @State private var smsCode = ""
+    @State private var smsCaptchaKey = ""
+    @State private var smsStatusText: String?
+    @State private var isSendingSms = false
+    @State private var nativeUsername = ""
+    @State private var nativePassword = ""
 
     private var sheetTitle: String {
         switch viewModel.loginTargetRole {
@@ -395,50 +474,188 @@ struct LoginSheetView: View {
         .padding(BiliSpacing.lg)
     }
 
-    // MARK: - Tab 2: Native WebKit Password / SMS Login
+    // MARK: - Tab 2: Native App SMS / Password + WebKit Geetest Login
 
     private var webLoginTabContent: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-                Text("官方安全登录页：支持账号密码、短信验证码与滑块验证，登录成功自动同步")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                Spacer()
-                Button {
-                    webReloadToken = UUID()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("重新加载登录页面")
+            Picker("登录通道", selection: $passwordSmsSubMode) {
+                Text("网页 / 极验").tag(0)
+                Text("原生短信").tag(1)
+                Text("原生密码").tag(2)
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.03))
 
-            ZStack {
-                BilibiliWebLoginView(reloadToken: webReloadToken) { capturedCookies in
-                    Task {
-                        _ = await viewModel.loginWithCookies(capturedCookies)
+            if passwordSmsSubMode == 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                    Text("官方安全登录页：支持账号密码、短信验证码与极验滑块验证，登录成功自动同步")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        webReloadToken = UUID()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("重新加载登录页面")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.03))
+
+                ZStack {
+                    BilibiliWebLoginView(reloadToken: webReloadToken) { capturedCookies in
+                        Task {
+                            _ = await viewModel.loginWithCookies(capturedCookies)
+                        }
+                    }
+
+                    if viewModel.isSubmittingLogin {
+                        VStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在验证并同步登录凭证…")
+                                .font(.callout.weight(.medium))
+                        }
+                        .padding(20)
+                        .biliFloatingGlass(cornerRadius: BiliRadius.card)
                     }
                 }
-
-                if viewModel.isSubmittingLogin {
-                    VStack(spacing: 8) {
-                        ProgressView()
-                        Text("正在验证并同步登录凭证…")
-                            .font(.callout.weight(.medium))
-                    }
-                    .padding(20)
-                    .biliFloatingGlass(cornerRadius: BiliRadius.card)
-                }
+            } else if passwordSmsSubMode == 1 {
+                nativeSmsLoginForm
+            } else {
+                nativePasswordLoginForm
             }
         }
+    }
+
+    private var nativeSmsLoginForm: some View {
+        VStack(alignment: .leading, spacing: BiliSpacing.md) {
+            BiliPanelGroup("原生 App 短信登录（可获取 access_key）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        TextField("区号", text: $smsCid)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 64)
+                        TextField("手机号", text: $smsTel)
+                            .textFieldStyle(.roundedBorder)
+                        Button {
+                            Task {
+                                isSendingSms = true
+                                smsStatusText = nil
+                                let res = await viewModel.sendNativeSmsCode(cid: smsCid, tel: smsTel)
+                                isSendingSms = false
+                                if let key = res.captchaKey, !key.isEmpty {
+                                    smsCaptchaKey = key
+                                    smsStatusText = "验证码已发送，请查收短信"
+                                } else if let recaptcha = res.recaptchaURL, !recaptcha.isEmpty {
+                                    smsStatusText = "触发极验人机验证，已为你切换至「网页 / 极验」通道完成验证"
+                                    passwordSmsSubMode = 0
+                                }
+                            }
+                        } label: {
+                            if isSendingSms {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("获取验证码")
+                            }
+                        }
+                        .biliGlassButton()
+                        .disabled(isSendingSms || smsTel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    TextField("6 位短信验证码", text: $smsCode)
+                        .textFieldStyle(.roundedBorder)
+
+                    if let smsStatusText {
+                        Text(smsStatusText)
+                            .font(.caption)
+                            .foregroundStyle(BiliPalette.biliPink)
+                    }
+                }
+                .padding(12)
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    Task {
+                        _ = await viewModel.loginWithNativeSms(
+                            captchaKey: smsCaptchaKey,
+                            cid: smsCid,
+                            tel: smsTel,
+                            code: smsCode
+                        )
+                    }
+                } label: {
+                    if viewModel.isSubmittingLogin {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("短信登录", systemImage: "message.badge.filled.fill")
+                    }
+                }
+                .biliGlassButton(prominent: true)
+                .disabled(
+                    viewModel.isSubmittingLogin
+                        || smsCaptchaKey.isEmpty
+                        || smsCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+            }
+
+            Spacer()
+        }
+        .padding(BiliSpacing.lg)
+    }
+
+    private var nativePasswordLoginForm: some View {
+        VStack(alignment: .leading, spacing: BiliSpacing.md) {
+            BiliPanelGroup("原生 App 密码登录（RSA 加密，支持 access_key）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("手机号 / 邮箱", text: $nativeUsername)
+                        .textFieldStyle(.roundedBorder)
+                    SecureField("密码", text: $nativePassword)
+                        .textFieldStyle(.roundedBorder)
+                    Text("若账号触发风控滑块验证，可一键切回「网页 / 极验」完成登录。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(12)
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    Task {
+                        _ = await viewModel.loginWithNativePassword(
+                            username: nativeUsername,
+                            password: nativePassword
+                        )
+                    }
+                } label: {
+                    if viewModel.isSubmittingLogin {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("密码登录", systemImage: "key.fill")
+                    }
+                }
+                .biliGlassButton(prominent: true)
+                .disabled(
+                    viewModel.isSubmittingLogin
+                        || nativeUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || nativePassword.isEmpty
+                )
+            }
+
+            Spacer()
+        }
+        .padding(BiliSpacing.lg)
     }
 
     // MARK: - Tab 3: Cookie Import Login

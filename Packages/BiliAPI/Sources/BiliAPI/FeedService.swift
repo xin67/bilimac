@@ -217,7 +217,7 @@ public struct FeedService: Sendable {
         return rawItems.compactMap { item -> VideoCardItem? in
             guard item.goto == "av" else { return nil }
             let aid = item.id ?? 0
-            let bvid = item.bvid ?? ""
+            let bvid = BiliIdConverter.resolveBvid(bvid: item.bvid ?? "", aid: aid)
             guard !bvid.isEmpty || aid > 0 else { return nil }
             return VideoCardItem(
                 bvid: bvid,
@@ -272,7 +272,7 @@ public struct FeedService: Sendable {
             let goto = item.goto ?? item.cardGoto ?? ""
             guard goto == "av" else { return nil }
             let aid = item.playerArgs?.aid ?? item.args?.aid ?? Int64(item.param ?? "") ?? 0
-            let bvid = item.bvid ?? ""
+            let bvid = BiliIdConverter.resolveBvid(bvid: item.bvid ?? "", aid: aid)
             guard !bvid.isEmpty || aid > 0 else { return nil }
             let duration = item.playerArgs?.duration ?? BiliDurationParser.parse(item.coverRightText ?? "")
             let viewCount = Self.parseCompactCount(item.coverLeftText1)
@@ -466,7 +466,7 @@ public struct FeedService: Sendable {
     private static func mapPopularList(_ rawList: [PopularFeedPayload.Item]?) -> [VideoCardItem] {
         (rawList ?? []).compactMap { item -> VideoCardItem? in
             let aid = item.aid ?? 0
-            let bvid = item.bvid ?? ""
+            let bvid = BiliIdConverter.resolveBvid(bvid: item.bvid ?? "", aid: aid)
             guard !bvid.isEmpty || aid > 0 else { return nil }
             return VideoCardItem(
                 bvid: bvid,

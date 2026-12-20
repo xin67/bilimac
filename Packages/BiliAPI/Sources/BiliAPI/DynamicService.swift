@@ -196,12 +196,33 @@ private struct DynamicFeedResponsePayload: Decodable, Sendable {
                 }
 
                 struct Topic: Decodable, Sendable {
+                    let id: FlexibleInt64?
                     let name: String?
+                }
+
+                struct Additional: Decodable, Sendable {
+                    struct Vote: Decodable, Sendable {
+                        let voteId: FlexibleInt64?
+                        let desc: String?
+
+                        private enum CodingKeys: String, CodingKey {
+                            case voteId = "vote_id"
+                            case desc
+                        }
+                    }
+
+                    let type: String?
+                    let vote: Vote?
                 }
 
                 let desc: Desc?
                 let major: Major?
                 let topic: Topic?
+                let additional: Additional?
+            }
+
+            struct TagModule: Decodable, Sendable {
+                let text: String?
             }
 
             struct StatModule: Decodable, Sendable {
@@ -217,11 +238,13 @@ private struct DynamicFeedResponsePayload: Decodable, Sendable {
             let moduleAuthor: AuthorModule?
             let moduleDynamic: DynamicModule?
             let moduleStat: StatModule?
+            let moduleTag: TagModule?
 
             private enum CodingKeys: String, CodingKey {
                 case moduleAuthor = "module_author"
                 case moduleDynamic = "module_dynamic"
                 case moduleStat = "module_stat"
+                case moduleTag = "module_tag"
             }
         }
 
@@ -424,6 +447,39 @@ public struct DynamicService: Sendable {
         return Self.mapDynamicFeedPayload(payload)
     }
 
+    public func fetchDynamicDetail(id: String) async throws -> DynamicFeedItem {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw BiliAPIError.apiError(code: -400, message: "无效的动态 ID")
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/polymer/web-dynamic/v1/detail") else {
+            throw BiliAPIError.invalidURL
+        }
+        struct DetailPayload: Decodable, Sendable {
+            let item: DynamicFeedResponsePayload.Item?
+        }
+        let payload: DetailPayload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: [
+                SignedQueryItem(name: "id", value: trimmed),
+                SignedQueryItem(name: "features", value: Self.defaultFeatures),
+            ],
+            role: .main,
+            signing: .none
+        )
+        guard let rawItem = payload.item else {
+            throw BiliAPIError.apiError(code: -404, message: "未找到该动态详情")
+        }
+        let page = Self.mapDynamicFeedPayload(
+            DynamicFeedResponsePayload(hasMore: false, offset: nil, items: [rawItem])
+        )
+        guard let mapped = page.items.first else {
+            throw BiliAPIError.decodingFailed("无法解析动态详情")
+        }
+        return mapped
+    }
+
     public func createTextDynamic(text: String) async throws -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -542,6 +598,196 @@ public struct DynamicService: Sendable {
             signing: .none
         )
         return payload.dynIdStr ?? ""
+    }
+
+    /// 删除动态（对齐 PiliPlus Api.removeDynamic）
+    public func removeDynamic(dynIdStr: String, dynType: Int? = nil, ridStr: String? = nil) async throws {
+        guard !dynIdStr.isEmpty else {
+            throw BiliAPIError.apiError(code: -400, message: "无效的动态 ID")
+        }
+        guard let creds = try await client.router.credentials(for: .main),
+              creds.isLoggedIn,
+              !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/dynamic/feed/operate/remove") else {
+            throw BiliAPIError.invalidURL
+        }
+        var bodyObj: [String: Any] = ["dyn_id_str": dynIdStr]
+        if let dynType { bodyObj["dyn_type"] = dynType }
+        if let ridStr, !ridStr.isEmpty { bodyObj["rid_str"] = ridStr }
+        let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            queryItems: [
+                SignedQueryItem(name: "platform", value: "web"),
+                SignedQueryItem(name: "csrf", value: creds.csrf),
+            ],
+            headers: ["Content-Type": "application/json"],
+            body: bodyData,
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    /// 置顶 / 取消置顶动态（对齐 PiliPlus Api.setTopDyn / Api.rmTopDyn）
+    public func setTopDynamic(dynIdStr: String, isTop: Bool) async throws {
+        guard !dynIdStr.isEmpty else {
+            throw BiliAPIError.apiError(code: -400, message: "无效的动态 ID")
+        }
+        guard let creds = try await client.router.credentials(for: .main),
+              creds.isLoggedIn,
+              !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        let path = isTop ? "/x/dynamic/feed/space/set_top" : "/x/dynamic/feed/space/rm_top"
+        guard let url = URL(string: "\(BiliHost.api)\(path)") else {
+            throw BiliAPIError.invalidURL
+        }
+        let bodyData = try JSONSerialization.data(withJSONObject: ["dyn_str": dynIdStr])
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            queryItems: [SignedQueryItem(name: "csrf", value: creds.csrf)],
+            headers: ["Content-Type": "application/json"],
+            body: bodyData,
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    /// 编辑动态（对齐 PiliPlus Api.editDyn）
+    public func editDynamic(
+        dynIdStr: String,
+        text: String,
+        topic: DynamicTopicItem? = nil
+    ) async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dynIdStr.isEmpty else {
+            throw BiliAPIError.apiError(code: -400, message: "无效的动态 ID")
+        }
+        guard !trimmed.isEmpty else {
+            throw BiliAPIError.apiError(code: -400, message: "动态内容不能为空")
+        }
+        guard let creds = try await client.router.credentials(for: .main),
+              creds.isLoggedIn,
+              !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/dynamic/feed/edit/dyn") else {
+            throw BiliAPIError.invalidURL
+        }
+        let uploadId = "\(creds.mid)_\(Int64(Date().timeIntervalSince1970))_\(Int.random(in: 1000...9999))"
+        var dynReq: [String: Any] = [
+            "content": [
+                "contents": [
+                    ["raw_text": trimmed, "type": 1, "biz_id": ""]
+                ]
+            ],
+            "scene": 1,
+            "upload_id": uploadId,
+            "meta": ["app_meta": ["from": "create.dynamic.web", "mobi_app": "web"]],
+        ]
+        if let topic, topic.id > 0 {
+            dynReq["topic"] = [
+                "id": topic.id,
+                "name": topic.name,
+                "from_source": "dyn.web.list",
+                "from_topic_id": 0,
+            ]
+        }
+        let bodyData = try JSONSerialization.data(withJSONObject: [
+            "dyn_req": dynReq,
+            "dyn_id_str": dynIdStr,
+        ])
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            queryItems: [
+                SignedQueryItem(name: "platform", value: "web"),
+                SignedQueryItem(name: "csrf", value: creds.csrf),
+                SignedQueryItem(name: "x-bili-device-req-json", value: #"{"platform":"web","device":"pc","spmid":"333.1368"}"#),
+                SignedQueryItem(name: "w_dyn_req.upload_id", value: uploadId),
+                SignedQueryItem(name: "w_dyn_req.meta", value: #"{"app_meta":{"from":"create.dynamic.web","mobi_app":"web"}}"#),
+            ],
+            headers: ["Content-Type": "application/json"],
+            body: bodyData,
+            role: .main,
+            signing: .wbi
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    /// 获取话题下的动态列表（对齐 PiliPlus Api.topicFeed）
+    public func fetchTopicFeed(
+        topicId: Int64,
+        offset: String? = nil,
+        sortBy: Int = 2
+    ) async throws -> DynamicFeedPage {
+        guard topicId > 0 else {
+            return DynamicFeedPage(items: [], offset: "", hasMore: false)
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/polymer/web-dynamic/v1/feed/topic") else {
+            throw BiliAPIError.invalidURL
+        }
+        var queryItems = [
+            SignedQueryItem(name: "topic_id", value: String(topicId)),
+            SignedQueryItem(name: "sort_by", value: String(sortBy)),
+            SignedQueryItem(name: "page_size", value: "20"),
+            SignedQueryItem(name: "source", value: "Web"),
+            SignedQueryItem(name: "features", value: Self.defaultFeatures),
+        ]
+        if let offset, !offset.isEmpty {
+            queryItems.append(SignedQueryItem(name: "offset", value: offset))
+        }
+        struct TopicFeedPayload: Decodable, Sendable {
+            struct TopicCardList: Decodable, Sendable {
+                struct CardEntry: Decodable, Sendable {
+                    let dynamicCardItem: DynamicFeedResponsePayload.Item?
+                    private enum CodingKeys: String, CodingKey {
+                        case dynamicCardItem = "dynamic_card_item"
+                    }
+                }
+                let hasMore: Bool?
+                let offset: String?
+                let items: [CardEntry]?
+
+                private enum CodingKeys: String, CodingKey {
+                    case hasMore = "has_more"
+                    case offset
+                    case items
+                }
+            }
+            let topicCardList: TopicCardList?
+            private enum CodingKeys: String, CodingKey {
+                case topicCardList = "topic_card_list"
+            }
+        }
+        let payload: TopicFeedPayload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: queryItems,
+            role: .main,
+            signing: .none
+        )
+        let cardList = payload.topicCardList
+        let dynItems = (cardList?.items ?? []).compactMap(\.dynamicCardItem)
+        return Self.mapDynamicFeedPayload(
+            DynamicFeedResponsePayload(
+                hasMore: cardList?.hasMore ?? false,
+                offset: cardList?.offset ?? "",
+                items: dynItems
+            )
+        )
     }
 
     public func likeDynamic(dynIdStr: String, isLike: Bool) async throws {
@@ -719,7 +965,11 @@ public struct DynamicService: Sendable {
 
             let origItem = raw.orig.flatMap { Self.mapOrigItem($0) }
             let statModule = raw.modules?.moduleStat
+            let topicId = dynRaw?.topic?.id?.value ?? 0
             let topicName = (dynRaw?.topic?.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let voteId = dynRaw?.additional?.vote?.voteId?.value ?? 0
+            let voteTitle = (dynRaw?.additional?.vote?.desc ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let isTop = (raw.modules?.moduleTag?.text ?? "").contains("置顶")
 
             return DynamicFeedItem(
                 idStr: idStr,
@@ -730,7 +980,11 @@ public struct DynamicService: Sendable {
                 opusJumpURL: opusJumpURL,
                 articleCvId: extractedCvId,
                 hasFullOpus: foldHasFullText || (major?.type == "MAJOR_TYPE_OPUS" && isOpusOrArticle),
+                topicId: topicId,
                 topicName: topicName,
+                voteId: voteId,
+                voteTitle: voteTitle,
+                isTop: isTop,
                 emotes: emotes,
                 video: linkedVideo,
                 liveRoom: liveRoom,

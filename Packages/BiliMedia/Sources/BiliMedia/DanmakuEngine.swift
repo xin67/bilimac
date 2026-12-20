@@ -5,7 +5,10 @@ public enum DanmakuStyle: String, Sendable, Equatable, Hashable {
     case scroll
     case top
     case bottom
+    case advanced
 }
+
+
 
 public struct DanmakuEntry: Identifiable, Sendable, Equatable, Hashable {
     public let id: Int64
@@ -14,6 +17,8 @@ public struct DanmakuEntry: Identifiable, Sendable, Equatable, Hashable {
     public let style: DanmakuStyle
     public let colorRGB: UInt32
     public let fontSize: Double
+    public let isColorful: Bool
+    public let advancedSpec: AdvancedDanmakuSpec?
 
     public init(
         id: Int64,
@@ -21,7 +26,9 @@ public struct DanmakuEntry: Identifiable, Sendable, Equatable, Hashable {
         text: String,
         style: DanmakuStyle = .scroll,
         colorRGB: UInt32 = 0xFFFFFF,
-        fontSize: Double = 25
+        fontSize: Double = 25,
+        isColorful: Bool = false,
+        advancedSpec: AdvancedDanmakuSpec? = nil
     ) {
         self.id = id
         self.time = max(0, time)
@@ -29,6 +36,8 @@ public struct DanmakuEntry: Identifiable, Sendable, Equatable, Hashable {
         self.style = style
         self.colorRGB = colorRGB & 0x00FF_FFFF
         self.fontSize = fontSize > 0 ? fontSize : 25
+        self.isColorful = isColorful
+        self.advancedSpec = advancedSpec
     }
 }
 
@@ -62,7 +71,7 @@ public struct DanmakuRenderConfig: Sendable, Equatable {
     ) {
         self.isEnabled = isEnabled
         self.opacity = min(1.0, max(0.2, opacity))
-        self.fontSizeScale = min(1.5, max(0.7, fontSizeScale))
+        self.fontSizeScale = min(2.0, max(0.7, fontSizeScale))
         self.lineHeight = min(2.0, max(1.0, lineHeight))
         self.speedMultiplier = min(1.6, max(0.6, speedMultiplier))
         self.displayAreaRatio = min(1.0, max(0.25, displayAreaRatio))
@@ -84,11 +93,14 @@ public struct DanmakuRenderConfig: Sendable, Equatable {
             return blockTop
         case .bottom:
             return blockBottom
+        case .advanced:
+            return false
         }
     }
 
-    public func isColorBlocked(_ colorRGB: UInt32) -> Bool {
+    public func isColorBlocked(_ colorRGB: UInt32, isColorful: Bool = false) -> Bool {
         guard blockColorful else { return false }
+        if isColorful { return true }
         let rgb = colorRGB & 0x00FF_FFFF
         return rgb != 0xFFFFFF
     }
@@ -114,6 +126,9 @@ public struct ActiveDanmaku: Identifiable, Sendable, Equatable {
     public let estimatedWidth: Double
     public let fontSize: Double
     public let yPosition: Double
+    public var repeatCount: Int
+    /// Frozen playback time while user selected/hovered this danmaku.
+    public var frozenAtTime: Double?
 
     public init(
         entry: DanmakuEntry,
@@ -122,7 +137,9 @@ public struct ActiveDanmaku: Identifiable, Sendable, Equatable {
         duration: Double,
         estimatedWidth: Double,
         fontSize: Double,
-        yPosition: Double
+        yPosition: Double,
+        repeatCount: Int = 1,
+        frozenAtTime: Double? = nil
     ) {
         self.id = entry.id
         self.entry = entry
@@ -132,20 +149,52 @@ public struct ActiveDanmaku: Identifiable, Sendable, Equatable {
         self.estimatedWidth = estimatedWidth
         self.fontSize = fontSize
         self.yPosition = yPosition
+        self.repeatCount = max(1, repeatCount)
+        self.frozenAtTime = frozenAtTime
+    }
+
+    public func effectiveTime(for currentTime: Double) -> Double {
+        frozenAtTime ?? currentTime
     }
 
     public func xPosition(at currentTime: Double, viewportWidth: Double) -> Double {
+        let t = effectiveTime(for: currentTime)
         switch entry.style {
         case .scroll:
-            let progress = (currentTime - startTime) / max(duration, 0.001)
+            let progress = (t - startTime) / max(duration, 0.001)
             return viewportWidth - progress * (viewportWidth + estimatedWidth)
         case .top, .bottom:
             return max(8.0, (viewportWidth - estimatedWidth) * 0.5)
+        case .advanced:
+            guard let spec = entry.advancedSpec else {
+                return max(8.0, (viewportWidth - estimatedWidth) * 0.5)
+            }
+            let res = spec.interpolatedPosition(elapsed: max(0, t - startTime), viewportSize: CGSize(width: viewportWidth, height: 1000))
+            return Double(res.point.x)
         }
     }
 
+    public func resolvedYPosition(at currentTime: Double, viewportHeight: Double) -> Double {
+        guard entry.style == .advanced, let spec = entry.advancedSpec else {
+            return yPosition
+        }
+        let t = effectiveTime(for: currentTime)
+        let res = spec.interpolatedPosition(elapsed: max(0, t - startTime), viewportSize: CGSize(width: 1000, height: viewportHeight))
+        return Double(res.point.y)
+    }
+
+    public func resolvedAlpha(at currentTime: Double) -> Double {
+        guard entry.style == .advanced, let spec = entry.advancedSpec else {
+            return 1.0
+        }
+        let t = effectiveTime(for: currentTime)
+        let res = spec.interpolatedPosition(elapsed: max(0, t - startTime), viewportSize: CGSize(width: 1000, height: 1000))
+        return res.alpha
+    }
+
     public func isExpired(at currentTime: Double) -> Bool {
-        currentTime >= startTime + duration || currentTime < startTime - 0.5
+        if frozenAtTime != nil { return false }
+        return currentTime >= startTime + duration || currentTime < startTime - 0.5
     }
 }
 
@@ -234,7 +283,8 @@ public struct DanmakuTrackScheduler: Sendable {
     public mutating func advance(
         to currentTime: Double,
         viewportSize: CGSize,
-        config: DanmakuRenderConfig
+        config: DanmakuRenderConfig,
+        pausedDanmakuID: Int64? = nil
     ) -> [ActiveDanmaku] {
         guard config.isEnabled, viewportSize.width > 0, viewportSize.height > 0 else {
             if !config.isEnabled {
@@ -252,12 +302,23 @@ public struct DanmakuTrackScheduler: Sendable {
         }
         lastAdvanceTime = currentTime
 
+        // Freeze/unfreeze selected danmaku so it hovers in place while inspected
+        for idx in activeItems.indices {
+            if let pausedID = pausedDanmakuID, activeItems[idx].id == pausedID {
+                if activeItems[idx].frozenAtTime == nil {
+                    activeItems[idx].frozenAtTime = currentTime
+                }
+            } else if activeItems[idx].frozenAtTime != nil {
+                activeItems[idx].frozenAtTime = nil
+            }
+        }
+
         if lastConfig != config {
             lastConfig = config
             activeItems.removeAll { item in
                 item.isExpired(at: currentTime)
                     || config.isStyleBlocked(item.entry.style)
-                    || config.isColorBlocked(item.entry.colorRGB)
+                    || config.isColorBlocked(item.entry.colorRGB, isColorful: item.entry.isColorful)
                     || config.isTextBlocked(item.entry.text)
             }
         } else {
@@ -281,18 +342,21 @@ public struct DanmakuTrackScheduler: Sendable {
                 continue
             }
             if config.isStyleBlocked(entry.style)
-                || config.isColorBlocked(entry.colorRGB)
+                || config.isColorBlocked(entry.colorRGB, isColorful: entry.isColorful)
                 || config.isTextBlocked(entry.text) {
                 continue
             }
             if activeItems.contains(where: { $0.id == entry.id }) {
                 continue
             }
-            if config.mergeDuplicate && activeItems.contains(where: { $0.entry.text == entry.text }) {
+            if config.mergeDuplicate,
+               entry.style != .advanced,
+               let existingIdx = activeItems.firstIndex(where: { $0.entry.text == entry.text }) {
+                activeItems[existingIdx].repeatCount += 1
                 continue
             }
 
-            let scaledFontSize = max(12.0, min(42.0, entry.fontSize * 0.85 * config.fontSizeScale))
+            let scaledFontSize = max(12.0, min(52.0, entry.fontSize * 0.85 * config.fontSizeScale))
             let estimatedWidth = Self.estimateTextWidth(entry.text, fontSize: scaledFontSize)
 
             switch entry.style {
@@ -350,6 +414,21 @@ public struct DanmakuTrackScheduler: Sendable {
                         )
                     )
                 }
+
+            case .advanced:
+                let dur = entry.advancedSpec?.duration ?? Self.fixedDuration
+                let yPos = (entry.advancedSpec?.startY ?? 0.5) * viewportHeight
+                activeItems.append(
+                    ActiveDanmaku(
+                        entry: entry,
+                        trackIndex: -1,
+                        startTime: currentTime,
+                        duration: dur,
+                        estimatedWidth: estimatedWidth,
+                        fontSize: scaledFontSize,
+                        yPosition: yPos
+                    )
+                )
             }
         }
 
@@ -385,12 +464,10 @@ public struct DanmakuTrackScheduler: Sendable {
 
             let prevX = latest.xPosition(at: currentTime, viewportWidth: viewportWidth)
             let prevRightEdge = prevX + latest.estimatedWidth
-            // Rule 1: Previous item's tail must have cleared the right edge by safety gap
             guard prevRightEdge + Self.horizontalSafetyGap <= viewportWidth else {
                 continue
             }
 
-            // Rule 2: Candidate must not catch up to previous item before previous exits left edge
             let prevRemaining = max(0, (latest.startTime + latest.duration) - currentTime)
             let candidateHeadWhenPrevExits = viewportWidth - candidateVelocity * prevRemaining
             if candidateHeadWhenPrevExits >= Self.horizontalSafetyGap {

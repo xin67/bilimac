@@ -41,6 +41,8 @@ public struct LiveRoomDetail: Sendable, Equatable {
     public let shortId: Int64
     public let uid: Int64
     public let title: String
+    public let areaId: Int
+    public let parentAreaId: Int
     public let areaName: String
     public let parentAreaName: String
     public let online: Int64
@@ -58,6 +60,8 @@ public struct LiveRoomDetail: Sendable, Equatable {
         shortId: Int64 = 0,
         uid: Int64 = 0,
         title: String = "",
+        areaId: Int = 0,
+        parentAreaId: Int = 0,
         areaName: String = "",
         parentAreaName: String = "",
         online: Int64 = 0,
@@ -72,6 +76,8 @@ public struct LiveRoomDetail: Sendable, Equatable {
         self.shortId = shortId
         self.uid = uid
         self.title = title
+        self.areaId = areaId
+        self.parentAreaId = parentAreaId
         self.areaName = areaName
         self.parentAreaName = parentAreaName
         self.online = online
@@ -229,6 +235,7 @@ public struct LiveDanmakuServerInfo: Equatable, Sendable {
 
 public struct LiveDanmakuChatMessage: Identifiable, Equatable, Sendable {
     public let id: UUID
+    public let dmid: String
     public let uid: Int64
     public let uname: String
     public let text: String
@@ -245,6 +252,7 @@ public struct LiveDanmakuChatMessage: Identifiable, Equatable, Sendable {
 
     public init(
         id: UUID = UUID(),
+        dmid: String = "",
         uid: Int64 = 0,
         uname: String,
         text: String,
@@ -260,6 +268,7 @@ public struct LiveDanmakuChatMessage: Identifiable, Equatable, Sendable {
         timestamp: Date = Date()
     ) {
         self.id = id
+        self.dmid = dmid
         self.uid = uid
         self.uname = uname
         self.text = text
@@ -280,24 +289,52 @@ public struct LiveSuperChatItem: Identifiable, Equatable, Sendable {
     public let id: Int64
     public let uid: Int64
     public let uname: String
+    public let face: String
     public let price: Int
     public let message: String
     public let backgroundColorHex: String
+    public let backgroundHeaderHex: String
+    public let messageFontColorHex: String
+    public let startTime: Int64
+    public let endTime: Int64
+    public let token: String
 
     public init(
         id: Int64,
         uid: Int64 = 0,
         uname: String,
+        face: String = "",
         price: Int,
         message: String,
-        backgroundColorHex: String = "#2A60B2"
+        backgroundColorHex: String = "#2A60B2",
+        backgroundHeaderHex: String = "#EDF5FF",
+        messageFontColorHex: String = "#FFFFFF",
+        startTime: Int64 = 0,
+        endTime: Int64 = 0,
+        token: String = ""
     ) {
         self.id = id
         self.uid = uid
         self.uname = uname
+        self.face = BiliURLNormalizer.normalizeImageURL(face)
         self.price = price
         self.message = message
         self.backgroundColorHex = backgroundColorHex
+        self.backgroundHeaderHex = backgroundHeaderHex
+        self.messageFontColorHex = messageFontColorHex
+        self.startTime = startTime
+        self.endTime = endTime
+        self.token = token
+    }
+
+    public func remainingSeconds(at now: Date = Date()) -> Int? {
+        guard endTime > 0 else { return nil }
+        return max(0, Int(endTime) - Int(now.timeIntervalSince1970))
+    }
+
+    public func isExpired(at now: Date = Date()) -> Bool {
+        guard endTime > 0 else { return false }
+        return Int64(now.timeIntervalSince1970) >= endTime
     }
 }
 
@@ -306,7 +343,9 @@ public enum LiveRealtimeEvent: Equatable, Sendable {
     case popularity(Int)
     case watchedCount(Int64, String)
     case liveStatusChanged(Int)
+    case roomTitleChanged(String)
     case danmaku(LiveDanmakuChatMessage)
     case superChat(LiveSuperChatItem)
+    case superChatDeleted([Int64])
     case disconnected(String?)
 }

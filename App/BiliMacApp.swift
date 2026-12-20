@@ -224,7 +224,12 @@ final class BiliMacAppDelegate: NSObject, NSApplicationDelegate {
     private var appearanceObservation: NSKeyValueObservation?
     static var minimizeToTrayEnabled = false
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        BiliOverlayScrollerEnforcer.install()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        BiliOverlayScrollerEnforcer.install()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.initial, .new]) { _, _ in
@@ -333,6 +338,7 @@ private struct MainWindowBehaviorConfigurator: NSViewRepresentable {
         }
         let isDark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         window.backgroundColor = (pureBlackTheme && isDark) ? .black : .windowBackgroundColor
+        BiliOverlayScrollerEnforcer.enforce(in: window)
     }
 }
 
@@ -637,6 +643,9 @@ private struct ContentView: View {
                             },
                             onOpenPgc: { pgc in
                                 navigationPath.append(pgc)
+                            },
+                            onOpenDynamic: { dyn in
+                                navigationPath.append(dyn)
                             }
                         )
                     }
@@ -658,6 +667,7 @@ private struct ContentView: View {
                         DynamicDetailView(
                             item: dyn,
                             client: client,
+                            settings: settings,
                             currentUserMid: authViewModel.currentUser?.mid ?? 0
                         )
                     }
@@ -665,6 +675,7 @@ private struct ContentView: View {
                         ArticleReaderView(
                             article: article,
                             client: client,
+                            settings: settings,
                             currentUserMid: authViewModel.currentUser?.mid ?? 0
                         )
                     }
@@ -701,10 +712,21 @@ private struct ContentView: View {
             } else if newSection == .messages {
                 Task { await refreshUnreadBadges() }
             }
+            DispatchQueue.main.async {
+                BiliOverlayScrollerEnforcer.enforceAllWindows()
+            }
+        }
+        .onChange(of: navigationPath.count) { _, _ in
+            DispatchQueue.main.async {
+                BiliOverlayScrollerEnforcer.enforceAllWindows()
+            }
         }
         .onChange(of: authViewModel.currentUser?.isLogin ?? false) { _, loggedIn in
             if loggedIn {
-                Task { await refreshUnreadBadges() }
+                Task {
+                    await syncServerBlacklist()
+                    await refreshUnreadBadges()
+                }
             } else {
                 unreadDynamicCount = 0
                 unreadMessageSummary = MessageUnreadSummary()
@@ -738,6 +760,7 @@ private struct ContentView: View {
             _ = try? await client.router.ensureAnonymousFingerprint(using: client)
             isBootstrapReady = true
             await authViewModel.loadSavedSession()
+            await syncServerBlacklist()
             await refreshUnreadBadges()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(120))
@@ -784,6 +807,20 @@ private struct ContentView: View {
         guard !settings.sidebarOrder.isEmpty else { return visible }
         let rank = Dictionary(uniqueKeysWithValues: settings.sidebarOrder.enumerated().map { ($0.element, $0.offset) })
         return visible.sorted { (rank[$0.rawValue] ?? Int.max) < (rank[$1.rawValue] ?? Int.max) }
+    }
+
+    private func syncServerBlacklist() async {
+        guard authViewModel.currentUser?.isLogin == true else { return }
+        let tools = AccountToolsService(client: client)
+        var synced: [(mid: Int64, name: String)] = []
+        for page in 1...5 {
+            guard let result = try? await tools.fetchBlacklist(page: page, pageSize: 50) else {
+                break
+            }
+            synced.append(contentsOf: result.items.map { (mid: $0.mid, name: $0.uname) })
+            if !result.hasMore { break }
+        }
+        settings.mergeServerBlacklist(synced)
     }
 
     private func refreshUnreadBadges() async {
@@ -1016,6 +1053,9 @@ private struct ContentView: View {
                     viewModel: favoritesViewModel,
                     userMid: currentMid,
                     onRequestLogin: { authViewModel.openLoginSheet() },
+                    onOpenVideo: { video in
+                        navigationPath.append(video)
+                    },
                     isActiveTab: true
                 )
             case .downloads:
@@ -1095,13 +1135,17 @@ private struct SidebarAccountFooter: View {
                                             .fontWeight(.semibold)
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
                                         if user.vipStatus > 0 {
                                             Text("大会员")
                                                 .biliFont(.badge)
                                                 .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                                .fixedSize(horizontal: true, vertical: false)
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 1.5)
                                                 .background(BiliPalette.biliPink, in: Capsule())
+                                                .layoutPriority(1)
                                         }
                                     }
                                     Text("UID \(String(user.mid))")
@@ -1124,6 +1168,7 @@ private struct SidebarAccountFooter: View {
                         .buttonStyle(.borderless)
                         .biliFont(.meta)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
                         .disabled(viewModel.isLoggingOut)
                     }
                     .padding(.horizontal, 10)

@@ -10,8 +10,9 @@ import BiliDesign
 @Observable
 final class ArticleReaderViewModel {
     let client: BiliClient
+    let settings: AppSettings?
     let articleService: ArticleService
-    let seed: ArticleCardItem
+    var seed: ArticleCardItem
     let toastCenter = BiliToastCenter()
 
     var commentsViewModel: CommentsViewModel
@@ -26,13 +27,15 @@ final class ArticleReaderViewModel {
     var isUpdatingLike = false
     var isUpdatingFavorite = false
 
-    init(seed: ArticleCardItem, client: BiliClient) {
+    init(seed: ArticleCardItem, client: BiliClient, settings: AppSettings? = nil) {
         self.client = client
+        self.settings = settings
         self.seed = seed
         self.articleService = ArticleService(client: client)
         self.commentsViewModel = CommentsViewModel(
             replyService: ReplyService(client: client),
-            replyType: seed.commentType
+            replyType: seed.commentType,
+            settings: settings
         )
         self.likeCount = seed.likeCount
     }
@@ -61,7 +64,7 @@ final class ArticleReaderViewModel {
     }
 
     var effectiveCollectionId: Int64 {
-        detail?.collection?.id ?? (detail?.cvId ?? seed.cvId)
+        detail?.collection?.id ?? 0
     }
 
     func load() async {
@@ -81,7 +84,8 @@ final class ArticleReaderViewModel {
             if loaded.commentType != commentsViewModel.replyType {
                 commentsViewModel = CommentsViewModel(
                     replyService: ReplyService(client: client),
-                    replyType: loaded.commentType
+                    replyType: loaded.commentType,
+                    settings: settings
                 )
             }
             if loaded.commentOid > 0 {
@@ -90,6 +94,18 @@ final class ArticleReaderViewModel {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    func switchToArticle(cvId: Int64) async {
+        guard cvId > 0 else { return }
+        seed = ArticleCardItem(cvId: cvId, opusId: "", title: "", cover: "")
+        detail = nil
+        errorMessage = nil
+        isLiked = false
+        likeCount = 0
+        isFavorited = false
+        favoriteCount = 0
+        await load()
     }
 
     func toggleLike() async {
@@ -156,11 +172,12 @@ struct ArticleReaderView: View {
     let currentUserMid: Int64
 
     @State private var isPresentingArticleList = false
+    @State private var isPresentingShareToWhisper = false
     @State private var readingFontSize: CGFloat = 16
     @State private var previewImageURL: String? = nil
 
-    init(article: ArticleCardItem, client: BiliClient, currentUserMid: Int64 = 0) {
-        _viewModel = State(initialValue: ArticleReaderViewModel(seed: article, client: client))
+    init(article: ArticleCardItem, client: BiliClient, settings: AppSettings? = nil, currentUserMid: Int64 = 0) {
+        _viewModel = State(initialValue: ArticleReaderViewModel(seed: article, client: client, settings: settings))
         self.currentUserMid = currentUserMid
     }
 
@@ -275,7 +292,9 @@ struct ArticleReaderView: View {
             ArticleListSheetView(
                 service: viewModel.articleService,
                 listId: viewModel.effectiveCollectionId,
-                onSelectArticle: { _ in }
+                onSelectArticle: { cvId in
+                    Task { await viewModel.switchToArticle(cvId: cvId) }
+                }
             )
         }
         .sheet(isPresented: Binding(
@@ -287,6 +306,21 @@ struct ArticleReaderView: View {
                     previewImageURL = nil
                 }
             }
+        }
+        .sheet(isPresented: $isPresentingShareToWhisper) {
+            ShareToWhisperSheetView(
+                client: viewModel.client,
+                payload: ShareToWhisperPayload(
+                    shareType: .article,
+                    title: displayTitle.isEmpty ? "专栏文章" : displayTitle,
+                    cover: heroBannerURL,
+                    author: displayAuthorName,
+                    shareURL: viewModel.effectiveWebURL?.absoluteString ?? ""
+                ),
+                onSent: { msg in
+                    viewModel.toastCenter.show(msg, systemImage: "paperplane.fill")
+                }
+            )
         }
         .task(id: viewModel.seed.id) {
             await viewModel.load()
@@ -625,6 +659,13 @@ struct ArticleReaderView: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(url.absoluteString, forType: .string)
                     viewModel.toastCenter.show("已复制专栏链接", systemImage: "link")
+                }
+
+                ArticleDockIconCircleButton(
+                    systemImage: "paperplane",
+                    helpText: "私信分享给好友"
+                ) {
+                    isPresentingShareToWhisper = true
                 }
             }
         }

@@ -622,6 +622,8 @@ public struct LiveRoomExtrasService: Sendable {
 
         let formBody = [
             "medal_id=\(medalId)",
+            "target_id=0",
+            "room_id=0",
             "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))",
             "csrf_token=\(BiliCrypto.rfc3986Encode(creds.csrf))",
         ].joined(separator: "&")
@@ -649,6 +651,39 @@ public struct LiveRoomExtrasService: Sendable {
         }
 
         let formBody = [
+            "target_id=0",
+            "room_id=0",
+            "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))",
+            "csrf_token=\(BiliCrypto.rfc3986Encode(creds.csrf))",
+        ].joined(separator: "&")
+
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(formBody.utf8),
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    public func deleteMedal(medalId: Int64) async throws {
+        guard medalId > 0 else {
+            throw BiliAPIError.apiError(code: -400, message: "无效的勋章 ID")
+        }
+        guard let creds = try await client.router.credentials(for: .main),
+              creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.live)/xlive/app-ucenter/v1/fansMedal/web_room/del_medal") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        let formBody = [
+            "medal_id=\(medalId)",
             "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))",
             "csrf_token=\(BiliCrypto.rfc3986Encode(creds.csrf))",
         ].joined(separator: "&")

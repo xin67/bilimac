@@ -181,9 +181,64 @@ public struct LibraryService: Sendable {
         )
     }
 
+    public func searchHistory(
+        keyword: String,
+        page: Int = 1
+    ) async throws -> HistoryPage {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return HistoryPage(items: [], cursorMax: 0, cursorViewAt: 0)
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/web-interface/history/search") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        let queryItems = [
+            SignedQueryItem(name: "pn", value: String(max(1, page))),
+            SignedQueryItem(name: "keyword", value: trimmed),
+            SignedQueryItem(name: "business", value: "all"),
+        ]
+
+        let payload: HistoryCursorPayload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: queryItems,
+            role: .main,
+            signing: .none
+        )
+
+        let items = (payload.list ?? []).compactMap { entry -> HistoryVideoItem? in
+            let bvid = entry.history?.bvid ?? ""
+            let aid = entry.history?.oid ?? 0
+            guard !bvid.isEmpty || aid > 0 else { return nil }
+            return HistoryVideoItem(
+                bvid: bvid,
+                aid: aid,
+                cid: entry.history?.cid ?? 0,
+                title: entry.title ?? "",
+                cover: entry.cover ?? "",
+                authorName: entry.authorName ?? "",
+                authorMid: entry.authorMid ?? 0,
+                authorFace: entry.authorFace ?? "",
+                duration: entry.duration ?? 0,
+                progress: entry.progress ?? 0,
+                viewAt: entry.viewAt ?? 0
+            )
+        }
+
+        return HistoryPage(
+            items: items,
+            cursorMax: payload.cursor?.max ?? 0,
+            cursorViewAt: payload.cursor?.viewAt ?? 0
+        )
+    }
+
     public func fetchWatchLater(
         page: Int = 1,
-        pageSize: Int = 20
+        pageSize: Int = 20,
+        viewed: Int = 0,
+        keyword: String = "",
+        asc: Bool = false
     ) async throws -> WatchLaterPage {
         guard let url = URL(string: "\(BiliHost.api)/x/v2/history/toview/web") else {
             throw BiliAPIError.invalidURL
@@ -192,9 +247,9 @@ public struct LibraryService: Sendable {
         let queryItems = [
             SignedQueryItem(name: "pn", value: String(page)),
             SignedQueryItem(name: "ps", value: String(pageSize)),
-            SignedQueryItem(name: "viewed", value: "0"),
-            SignedQueryItem(name: "key", value: ""),
-            SignedQueryItem(name: "asc", value: "false"),
+            SignedQueryItem(name: "viewed", value: String(viewed)),
+            SignedQueryItem(name: "key", value: keyword),
+            SignedQueryItem(name: "asc", value: asc ? "true" : "false"),
             SignedQueryItem(name: "need_split", value: "true"),
             SignedQueryItem(name: "web_location", value: "333.881"),
         ]
@@ -650,7 +705,36 @@ public struct LibraryService: Sendable {
         }
     }
 
-    public func clearWatchLater() async throws {
+    public func batchDeleteFromWatchLater(aids: [Int64]) async throws {
+        guard !aids.isEmpty else { return }
+        guard let creds = try await client.router.credentials(for: .main),
+              creds.isLoggedIn,
+              !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/v2/history/toview/del") else {
+            throw BiliAPIError.invalidURL
+        }
+        let resources = aids.map(String.init).joined(separator: ",")
+        let formBody = [
+            "resources=\(BiliCrypto.rfc3986Encode(resources))",
+            "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))",
+        ].joined(separator: "&")
+
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(formBody.utf8),
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    public func clearWatchLater(cleanType: Int? = nil) async throws {
         guard let creds = try await client.router.credentials(for: .main),
               creds.isLoggedIn,
               !creds.csrf.isEmpty else {
@@ -659,7 +743,13 @@ public struct LibraryService: Sendable {
         guard let url = URL(string: "\(BiliHost.api)/x/v2/history/toview/clear") else {
             throw BiliAPIError.invalidURL
         }
-        let formBody = "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))"
+        var pairs: [(String, String)] = [("csrf", creds.csrf)]
+        if let cleanType {
+            pairs.append(("clean_type", String(cleanType)))
+        }
+        let formBody = pairs
+            .map { "\(BiliCrypto.rfc3986Encode($0.0))=\(BiliCrypto.rfc3986Encode($0.1))" }
+            .joined(separator: "&")
         let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
             url: url,
             method: .post,

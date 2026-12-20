@@ -47,6 +47,8 @@ private struct LiveRoomInfoPayload: Decodable, Sendable {
         let shortId: Int64?
         let uid: Int64?
         let title: String?
+        let areaId: Int?
+        let parentAreaId: Int?
         let areaName: String?
         let parentAreaName: String?
         let online: Int64?
@@ -60,6 +62,8 @@ private struct LiveRoomInfoPayload: Decodable, Sendable {
             case shortId = "short_id"
             case uid
             case title
+            case areaId = "area_id"
+            case parentAreaId = "parent_area_id"
             case areaName = "area_name"
             case parentAreaName = "parent_area_name"
             case online
@@ -414,6 +418,8 @@ public struct LiveService: Sendable {
             shortId: info?.shortId ?? 0,
             uid: info?.uid ?? 0,
             title: info?.title ?? "",
+            areaId: info?.areaId ?? 0,
+            parentAreaId: info?.parentAreaId ?? 0,
             areaName: info?.areaName ?? "",
             parentAreaName: info?.parentAreaName ?? "",
             online: max(info?.online ?? 0, watched?.num ?? 0),
@@ -426,7 +432,12 @@ public struct LiveService: Sendable {
         )
     }
 
-    public func fetchRoomPlayInfo(roomId: Int64, qn: Int = 10000, preferredCDNHost: String = "auto") async throws -> LiveStreamInfo {
+    public func fetchRoomPlayInfo(
+        roomId: Int64,
+        qn: Int = 10000,
+        preferredCDNHost: String = "auto",
+        onlyAudio: Bool = false
+    ) async throws -> LiveStreamInfo {
         guard roomId > 0 else {
             throw BiliAPIError.apiError(code: -400, message: "无效的直播间号")
         }
@@ -434,7 +445,7 @@ public struct LiveService: Sendable {
             throw BiliAPIError.invalidURL
         }
 
-        let queryItems = [
+        var queryItems = [
             SignedQueryItem(name: "room_id", value: String(roomId)),
             SignedQueryItem(name: "protocol", value: "0,1"),
             SignedQueryItem(name: "format", value: "0,1,2"),
@@ -443,7 +454,12 @@ public struct LiveService: Sendable {
             SignedQueryItem(name: "ptype", value: "8"),
             SignedQueryItem(name: "platform", value: "web"),
             SignedQueryItem(name: "dolby", value: "5"),
+            SignedQueryItem(name: "panorama", value: "1"),
+            SignedQueryItem(name: "web_location", value: "444.8"),
         ]
+        if onlyAudio {
+            queryItems.append(SignedQueryItem(name: "only_audio", value: "1"))
+        }
 
         let payload: LiveRoomPlayInfoPayload = try await client.request(
             url: url,
@@ -451,7 +467,7 @@ public struct LiveService: Sendable {
             queryItems: queryItems,
             headers: ["Referer": "\(BiliHost.web)/"],
             role: .video,
-            signing: .none
+            signing: .wbi
         )
 
         let playurl = payload.playurlInfo?.playurl
@@ -876,7 +892,10 @@ public struct LiveService: Sendable {
         message: String,
         color: UInt32 = 16_777_215,
         mode: Int = 1,
-        fontSize: Int = 25
+        fontSize: Int = 25,
+        replyMid: Int64? = nil,
+        replayDmid: String? = nil,
+        replyUname: String? = nil
     ) async throws {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard roomId > 0, !trimmed.isEmpty else {
@@ -892,7 +911,7 @@ public struct LiveService: Sendable {
         }
 
         let rnd = Int64(Date().timeIntervalSince1970)
-        let form = [
+        var formItems = [
             "bubble=0",
             "msg=\(BiliCrypto.rfc3986Encode(trimmed))",
             "color=\(color)",
@@ -900,16 +919,289 @@ public struct LiveService: Sendable {
             "fontsize=\(fontSize)",
             "rnd=\(rnd)",
             "roomid=\(roomId)",
+            "room_type=0",
+            "jumpfrom=0",
+            "statistics=\(BiliCrypto.rfc3986Encode("{\"appId\":100,\"platform\":5}"))",
             "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))",
             "csrf_token=\(BiliCrypto.rfc3986Encode(creds.csrf))",
-        ].joined(separator: "&")
+        ]
+        if let replyMid, replyMid > 0 {
+            formItems.append("reply_mid=\(replyMid)")
+            formItems.append("reply_attr=0")
+            formItems.append("reply_type=0")
+            if let replayDmid, !replayDmid.isEmpty {
+                formItems.append("replay_dmid=\(BiliCrypto.rfc3986Encode(replayDmid))")
+            }
+            if let replyUname, !replyUname.isEmpty {
+                formItems.append("reply_uname=\(BiliCrypto.rfc3986Encode(replyUname))")
+            }
+        }
+        let form = formItems.joined(separator: "&")
 
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            queryItems: [SignedQueryItem(name: "web_location", value: "444.8")],
+            headers: [
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Referer": "\(BiliHost.live)/\(roomId)",
+            ],
+            body: Data(form.utf8),
+            role: .main,
+            signing: .wbi
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    // MARK: - 常用分区收藏（PiliPlus get_fav_tag / set_fav_tag）
+
+    public func fetchFavAreaTags() async throws -> [LiveAreaItem] {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn else {
+            return []
+        }
+        guard let url = URL(string: "\(BiliHost.live)/xlive/app-interface/v2/second/get_fav_tag") else {
+            throw BiliAPIError.invalidURL
+        }
+        struct FavTagPayload: Decodable, Sendable {
+            struct TagRaw: Decodable, Sendable {
+                let id: Int?
+                let parentId: Int?
+                let name: String?
+                let pic: String?
+                let parentName: String?
+                private enum CodingKeys: String, CodingKey {
+                    case id
+                    case parentId = "parent_id"
+                    case name
+                    case pic
+                    case parentName = "parent_name"
+                }
+            }
+            let tags: [TagRaw]?
+        }
+        var queryItems = Self.androidLiveParams
+        if let accessKey = creds.accessKey, !accessKey.isEmpty {
+            queryItems.append(SignedQueryItem(name: "access_key", value: accessKey))
+        }
+        let payload: FavTagPayload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: queryItems,
+            headers: ["app-key": "android", "env": "prod"],
+            role: .main,
+            signing: .app()
+        )
+        return (payload.tags ?? []).compactMap { raw in
+            guard let id = raw.id, let name = raw.name, !name.isEmpty else { return nil }
+            return LiveAreaItem(
+                id: id,
+                parentId: raw.parentId ?? 0,
+                name: name,
+                pic: raw.pic ?? "",
+                parentName: raw.parentName ?? ""
+            )
+        }
+    }
+
+    public func setFavAreaTags(ids: [Int]) async throws {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.live)/xlive/app-interface/v2/second/set_fav_tag") else {
+            throw BiliAPIError.invalidURL
+        }
+        var items = Self.androidLiveParams + [
+            SignedQueryItem(name: "tags", value: ids.map(String.init).joined(separator: ",")),
+        ]
+        if let accessKey = creds.accessKey, !accessKey.isEmpty {
+            items.append(SignedQueryItem(name: "access_key", value: accessKey))
+        }
+        let signed = AppSigner.sign(
+            items: items,
+            appKey: BiliAppCreds.appKey,
+            appSec: BiliAppCreds.appSec,
+            ts: Int(Date().timeIntervalSince1970)
+        )
         let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
             url: url,
             method: .post,
             headers: [
                 "Content-Type": "application/x-www-form-urlencoded",
-                "Referer": "\(BiliHost.web)/",
+                "app-key": "android",
+                "env": "prod",
+            ],
+            body: Data(signed.signedQuery.utf8),
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    // MARK: - 历史弹幕预取（PiliPlus dM/gethistory）
+
+    public func fetchHistoryDanmaku(roomId: Int64) async throws -> [LiveDanmakuChatMessage] {
+        guard roomId > 0 else { return [] }
+        guard let url = URL(string: "\(BiliHost.live)/xlive/web-room/v1/dM/gethistory") else {
+            throw BiliAPIError.invalidURL
+        }
+        let (rawData, _) = try await client.sendRaw(
+            url: url,
+            method: .get,
+            queryItems: [SignedQueryItem(name: "roomid", value: String(roomId))],
+            headers: ["Referer": "\(BiliHost.live)/\(roomId)"],
+            role: .main,
+            signing: .none
+        )
+        guard let root = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+              let data = root["data"] as? [String: Any],
+              let roomList = data["room"] as? [[String: Any]] else {
+            return []
+        }
+        return roomList.compactMap { item -> LiveDanmakuChatMessage? in
+            let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !text.isEmpty else { return nil }
+            let uid: Int64 = (item["uid"] as? NSNumber)?.int64Value ?? 0
+            let uname = (item["nickname"] as? String) ?? "观众"
+            let isAdmin = ((item["isadmin"] as? NSNumber)?.intValue ?? 0) == 1
+            var medalName = ""
+            var medalLevel = 0
+            var medalColor: UInt32 = 0xFB7299
+            if let medal = item["medal"] as? [Any], medal.count >= 2 {
+                medalLevel = (medal[0] as? NSNumber)?.intValue ?? 0
+                medalName = (medal[1] as? String) ?? ""
+                if medal.count >= 5, let mc = (medal[4] as? NSNumber)?.uint32Value, mc > 0 {
+                    medalColor = mc
+                }
+            }
+            var emoteURL = ""
+            if let emoticon = item["emoticon"] as? [String: Any], let u = emoticon["url"] as? String {
+                emoteURL = u
+            }
+            let dmid = (item["id_str"] as? String) ?? ""
+            return LiveDanmakuChatMessage(
+                dmid: dmid,
+                uid: uid,
+                uname: uname,
+                text: text,
+                medalName: medalName,
+                medalLevel: medalLevel,
+                medalColorRGB: medalColor,
+                isAdmin: isAdmin,
+                emoteURL: emoteURL
+            )
+        }
+    }
+
+    // MARK: - 醒目留言列表与举报（PiliPlus SuperChat/getMessageList & report）
+
+    public func fetchSuperChatMessages(roomId: Int64) async throws -> [LiveSuperChatItem] {
+        guard roomId > 0 else { return [] }
+        guard let url = URL(string: "\(BiliHost.live)/av/v1/SuperChat/getMessageList") else {
+            throw BiliAPIError.invalidURL
+        }
+        struct SCListPayload: Decodable, Sendable {
+            struct UserInfo: Decodable, Sendable {
+                let uname: String?
+                let face: String?
+            }
+            struct Entry: Decodable, Sendable {
+                let id: Int64?
+                let uid: Int64?
+                let price: Int?
+                let message: String?
+                let backgroundColor: String?
+                let backgroundBottomColor: String?
+                let messageFontColor: String?
+                let startTime: Int64?
+                let endTime: Int64?
+                let time: Int64?
+                let token: String?
+                let userInfo: UserInfo?
+                private enum CodingKeys: String, CodingKey {
+                    case id, uid, price, message, time, token
+                    case backgroundColor = "background_color"
+                    case backgroundBottomColor = "background_bottom_color"
+                    case messageFontColor = "message_font_color"
+                    case startTime = "start_time"
+                    case endTime = "end_time"
+                    case userInfo = "user_info"
+                }
+            }
+            let list: [Entry]?
+        }
+        let payload: SCListPayload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: [SignedQueryItem(name: "room_id", value: String(roomId))],
+            headers: ["Referer": "\(BiliHost.live)/\(roomId)"],
+            role: .main,
+            signing: .none
+        )
+        let nowTs = Int64(Date().timeIntervalSince1970)
+        return (payload.list ?? []).compactMap { entry in
+            guard let id = entry.id, let msg = entry.message, !msg.isEmpty else { return nil }
+            let start = entry.startTime ?? nowTs
+            let end = entry.endTime ?? (entry.time.map { start + $0 } ?? 0)
+            return LiveSuperChatItem(
+                id: id,
+                uid: entry.uid ?? 0,
+                uname: entry.userInfo?.uname ?? "观众",
+                face: entry.userInfo?.face ?? "",
+                price: entry.price ?? 0,
+                message: msg,
+                backgroundColorHex: entry.backgroundBottomColor ?? "#2A60B2",
+                backgroundHeaderHex: entry.backgroundColor ?? "#EDF5FF",
+                messageFontColorHex: entry.messageFontColor ?? "#FFFFFF",
+                startTime: start,
+                endTime: end,
+                token: entry.token ?? ""
+            )
+        }
+    }
+
+    public func reportSuperChat(
+        id: Int64,
+        roomId: Int64,
+        uid: Int64,
+        message: String,
+        reason: String,
+        reasonId: Int,
+        token: String,
+        ts: Int64
+    ) async throws {
+        guard let creds = try await client.router.credentials(for: .main),
+              creds.isLoggedIn,
+              !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.live)/av/v1/SuperChat/report") else {
+            throw BiliAPIError.invalidURL
+        }
+        let form = [
+            "id=\(id)",
+            "roomid=\(roomId)",
+            "uid=\(uid)",
+            "msg=\(BiliCrypto.rfc3986Encode(message))",
+            "reason=\(BiliCrypto.rfc3986Encode(reason))",
+            "ts=\(ts)",
+            "sign=",
+            "reason_id=\(reasonId)",
+            "token=\(BiliCrypto.rfc3986Encode(token))",
+            "id_str=\(id)",
+            "csrf_token=\(BiliCrypto.rfc3986Encode(creds.csrf))",
+            "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))",
+            "visit_id=",
+        ].joined(separator: "&")
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: [
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Referer": "\(BiliHost.live)/\(roomId)",
             ],
             body: Data(form.utf8),
             role: .main,
@@ -918,5 +1210,32 @@ public struct LiveService: Sendable {
         guard envelope.code == 0 else {
             throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
         }
+    }
+
+    // MARK: - 进房浏览历史上报（PiliPlus roomEntryAction）
+
+    public func reportRoomEntry(roomId: Int64) async throws {
+        guard roomId > 0 else { return }
+        guard let creds = try await client.router.credentials(for: .heartbeat),
+              creds.isLoggedIn,
+              !creds.csrf.isEmpty else {
+            return
+        }
+        guard let url = URL(string: "\(BiliHost.live)/xlive/web-room/v1/index/roomEntryAction") else {
+            throw BiliAPIError.invalidURL
+        }
+        let body = "room_id=\(roomId)&platform=pc"
+        let _: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            queryItems: [SignedQueryItem(name: "csrf", value: creds.csrf)],
+            headers: [
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Referer": "\(BiliHost.live)/\(roomId)",
+            ],
+            body: Data(body.utf8),
+            role: .heartbeat,
+            signing: .none
+        )
     }
 }

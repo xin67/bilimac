@@ -1432,8 +1432,15 @@ enum SSDPDeviceDiscovery {
         }
 
         let friendlyName = extractXMLTag("friendlyName", from: xml) ?? locationURL.host ?? "DLNA 设备"
-        guard let controlPath = extractAVTransportControlURL(from: xml),
-              let resolvedControlURL = URL(string: controlPath, relativeTo: locationURL)?.absoluteURL else {
+        guard let rawControlPath = extractAVTransportControlURL(from: xml) else {
+            return nil
+        }
+        // Legacy Lebo (乐播) devices emit controlURL starting with `_urn:schemas-upnp-org:service:`
+        // without a leading `/` or `./`, which URL(string:relativeTo:) misinterprets as a URI scheme.
+        let normalizedControlPath = rawControlPath.hasPrefix("_urn:schemas-upnp-org:service:")
+            ? "./\(rawControlPath)"
+            : rawControlPath
+        guard let resolvedControlURL = URL(string: normalizedControlPath, relativeTo: locationURL)?.absoluteURL else {
             return nil
         }
 

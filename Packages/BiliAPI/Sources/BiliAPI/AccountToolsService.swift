@@ -95,6 +95,7 @@ public struct AccountToolsService: Sendable {
                     let level: Int?
                     let targetId: Int64?
                     let isLighted: Int?
+                    let wearingStatus: Int?
                     let intimacy: Int64?
                     let nextIntimacy: Int64?
 
@@ -104,6 +105,7 @@ public struct AccountToolsService: Sendable {
                         case level
                         case targetId = "target_id"
                         case isLighted = "is_lighted"
+                        case wearingStatus = "wearing_status"
                         case intimacy
                         case nextIntimacy = "next_intimacy"
                     }
@@ -159,6 +161,7 @@ public struct AccountToolsService: Sendable {
                 targetName: entry.anchorInfo?.nickName ?? "",
                 targetMid: medal.targetId ?? 0,
                 isLighted: (medal.isLighted ?? 1) == 1,
+                isWearing: (medal.wearingStatus ?? 0) == 1,
                 intimacy: medal.intimacy ?? 0,
                 nextIntimacy: medal.nextIntimacy ?? 0
             )

@@ -92,11 +92,17 @@ struct FavFolderPickerSheetView: View {
     let errorMessage: String?
     let onReload: @MainActor () async -> Void
     let onSave: @MainActor ([Int64], [Int64]) async -> Bool
+    var onCreateFolder: (@MainActor (String, Bool) async -> FavFolder?)? = nil
 
     @State private var selectedIDs: Set<Int64> = []
     @State private var initialIDs: Set<Int64> = []
     @State private var isSaving = false
     @State private var didSeedSelection = false
+    @State private var isShowingQuickCreate = false
+    @State private var quickFolderTitle = ""
+    @State private var quickFolderIsPublic = true
+    @State private var isCreatingFolder = false
+    @State private var quickCreateError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -107,6 +113,59 @@ struct FavFolderPickerSheetView: View {
             Divider().opacity(0.4)
 
             VStack(alignment: .leading, spacing: BiliSpacing.md) {
+                if onCreateFolder != nil {
+                    VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+                        HStack {
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    isShowingQuickCreate.toggle()
+                                    quickCreateError = nil
+                                }
+                            } label: {
+                                Label(
+                                    isShowingQuickCreate ? "收起新建收藏夹" : "快速新建收藏夹",
+                                    systemImage: isShowingQuickCreate ? "chevron.up" : "folder.badge.plus"
+                                )
+                                .biliFont(.controlLabel)
+                            }
+                            .biliGlassButton()
+                            .controlSize(.small)
+                            Spacer()
+                        }
+
+                        if isShowingQuickCreate {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    TextField("输入新收藏夹名称…", text: $quickFolderTitle)
+                                        .textFieldStyle(.roundedBorder)
+                                    Toggle("公开", isOn: $quickFolderIsPublic)
+                                        .toggleStyle(.checkbox)
+                                        .fixedSize()
+                                    Button {
+                                        Task { await createQuickFolder() }
+                                    } label: {
+                                        if isCreatingFolder {
+                                            ProgressView().controlSize(.small)
+                                        } else {
+                                            Text("创建")
+                                        }
+                                    }
+                                    .biliGlassButton(prominent: true)
+                                    .controlSize(.small)
+                                    .disabled(quickFolderTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCreatingFolder)
+                                }
+                                if let quickCreateError {
+                                    Text(quickCreateError)
+                                        .biliFont(.meta)
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            .padding(10)
+                            .biliCardSurface(cornerRadius: BiliRadius.control)
+                        }
+                    }
+                }
+
                 Group {
                     if isLoading && folders.isEmpty {
                         VStack(spacing: BiliSpacing.sm) {
@@ -125,7 +184,7 @@ struct FavFolderPickerSheetView: View {
                             Button("重试") {
                                 Task { await onReload() }
                             }
-                            .buttonStyle(.bordered)
+                            .biliGlassButton()
                         }
                         .frame(maxWidth: .infinity, minHeight: 160)
                     } else if folders.isEmpty {
@@ -169,7 +228,7 @@ struct FavFolderPickerSheetView: View {
                     Button("取消") {
                         dismiss()
                     }
-                    .buttonStyle(.bordered)
+                    .biliGlassButton()
 
                     Button {
                         let addIDs = Array(selectedIDs.subtracting(initialIDs)).sorted()
@@ -194,18 +253,35 @@ struct FavFolderPickerSheetView: View {
                             Text("保存收藏")
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .biliGlassButton(prominent: true)
                     .disabled(isSaving || isLoading || folders.isEmpty)
                 }
             }
             .padding(BiliSpacing.md)
         }
-        .frame(width: 420)
+        .frame(width: 440)
         .onAppear {
             syncInitialSelectionIfNeeded()
         }
         .onChange(of: folders) { _, _ in
             syncInitialSelectionIfNeeded()
+        }
+    }
+
+    private func createQuickFolder() async {
+        guard let onCreateFolder else { return }
+        let name = quickFolderTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        isCreatingFolder = true
+        quickCreateError = nil
+        defer { isCreatingFolder = false }
+        if let created = await onCreateFolder(name, quickFolderIsPublic) {
+            selectedIDs.insert(created.id)
+            quickFolderTitle = ""
+            isShowingQuickCreate = false
+            await onReload()
+        } else {
+            quickCreateError = "创建失败，请检查登录状态或名称是否重复"
         }
     }
 

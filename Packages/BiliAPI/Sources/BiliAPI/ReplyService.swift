@@ -2,9 +2,48 @@ import Foundation
 import BiliWire
 
 private final class WebReplyItemBox: Decodable, Sendable {
+    struct LevelInfo: Decodable, Sendable {
+        let currentLevel: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case currentLevel = "current_level"
+        }
+    }
+
+    struct VipLabel: Decodable, Sendable {
+        let text: String?
+    }
+
+    struct Vip: Decodable, Sendable {
+        let vipStatus: Int?
+        let vipType: Int?
+        let label: VipLabel?
+    }
+
+    struct FansDetail: Decodable, Sendable {
+        let medalName: String?
+        let level: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case medalName = "medal_name"
+            case level
+        }
+    }
+
     struct Member: Decodable, Sendable {
         let uname: String?
         let avatar: String?
+        let levelInfo: LevelInfo?
+        let vip: Vip?
+        let fansDetail: FansDetail?
+
+        private enum CodingKeys: String, CodingKey {
+            case uname
+            case avatar
+            case levelInfo = "level_info"
+            case vip
+            case fansDetail = "fans_detail"
+        }
     }
 
     struct Picture: Decodable, Sendable {
@@ -25,10 +64,34 @@ private final class WebReplyItemBox: Decodable, Sendable {
         let meta: EmoteMeta?
     }
 
+    struct RichTextNote: Decodable, Sendable {
+        let clickURL: String?
+        let images: [String]?
+        let summary: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case clickURL = "click_url"
+            case images
+            case summary
+        }
+    }
+
+    struct RichText: Decodable, Sendable {
+        let note: RichTextNote?
+    }
+
     struct Content: Decodable, Sendable {
         let message: String?
         let pictures: [Picture]?
         let emote: [String: Emote]?
+        let richText: RichText?
+
+        private enum CodingKeys: String, CodingKey {
+            case message
+            case pictures
+            case emote
+            case richText = "rich_text"
+        }
     }
 
     struct UpAction: Decodable, Sendable {
@@ -44,10 +107,12 @@ private final class WebReplyItemBox: Decodable, Sendable {
     let mid: Int64?
     let root: Int64?
     let parent: Int64?
+    let dialog: Int64?
     let ctime: Int64?
     let like: Int64?
     let action: Int?
     let rcount: Int?
+    let noteCvid: Int64?
     let member: Member?
     let content: Content?
     let upAction: UpAction?
@@ -60,10 +125,12 @@ private final class WebReplyItemBox: Decodable, Sendable {
         case mid
         case root
         case parent
+        case dialog
         case ctime
         case like
         case action
         case rcount
+        case noteCvid = "note_cvid"
         case member
         case content
         case upAction = "up_action"
@@ -71,7 +138,7 @@ private final class WebReplyItemBox: Decodable, Sendable {
         case replies
     }
 
-    func toModel(defaultOid: Int64, isPinned: Bool = false) -> ReplyComment {
+    func toModel(defaultOid: Int64, isPinned: Bool = false, upperMid: Int64 = 0) -> ReplyComment {
         let pictures = (content?.pictures ?? []).compactMap(\.imgSrc).filter { !$0.isEmpty }
         var emotes: [String: ReplyCommentEmote] = [:]
         if let rawEmotes = content?.emote {
@@ -86,13 +153,37 @@ private final class WebReplyItemBox: Decodable, Sendable {
                 )
             }
         }
-        let previews = (replies ?? []).map { $0.toModel(defaultOid: oid ?? defaultOid) }
+        let resolvedOid = oid ?? defaultOid
+        let resolvedMid = mid ?? 0
+        let previews = (replies ?? []).map { $0.toModel(defaultOid: resolvedOid, upperMid: upperMid) }
+        let isVipActive = (member?.vip?.vipStatus ?? 0) == 1
+        let resolvedNote: ReplyCommentNote?
+        if let rawNote = content?.richText?.note {
+            let normalizedImages = (rawNote.images ?? []).map { BiliURLNormalizer.normalizeImageURL($0) }.filter { !$0.isEmpty }
+            let noteURL = rawNote.clickURL ?? ""
+            let noteSummary = rawNote.summary ?? ""
+            if (noteCvid ?? 0) > 0 || !noteURL.isEmpty || !normalizedImages.isEmpty || !noteSummary.isEmpty {
+                resolvedNote = ReplyCommentNote(
+                    cvid: noteCvid ?? 0,
+                    clickURL: noteURL,
+                    images: normalizedImages,
+                    summary: noteSummary
+                )
+            } else {
+                resolvedNote = nil
+            }
+        } else if let cvid = noteCvid, cvid > 0 {
+            resolvedNote = ReplyCommentNote(cvid: cvid)
+        } else {
+            resolvedNote = nil
+        }
         return ReplyComment(
             rpid: rpid,
-            oid: oid ?? defaultOid,
-            mid: mid ?? 0,
+            oid: resolvedOid,
+            mid: resolvedMid,
             root: root ?? 0,
             parent: parent ?? 0,
+            dialog: dialog ?? 0,
             uname: member?.uname ?? "",
             avatar: member?.avatar ?? "",
             message: content?.message ?? "",
@@ -100,18 +191,27 @@ private final class WebReplyItemBox: Decodable, Sendable {
             ctime: ctime ?? 0,
             replyCount: rcount ?? previews.count,
             isLiked: (action ?? 0) == 1,
+            isHated: (action ?? 0) == 2,
             isUpLiked: upAction?.like ?? false,
             isPinned: isPinned,
+            isUpAuthor: upperMid > 0 && resolvedMid == upperMid,
+            memberLevel: member?.levelInfo?.currentLevel ?? 0,
+            isVip: isVipActive,
+            vipLabel: isVipActive ? (member?.vip?.label?.text ?? "") : "",
+            fansMedalName: member?.fansDetail?.medalName ?? "",
+            fansMedalLevel: member?.fansDetail?.level ?? 0,
             location: replyControl?.location ?? "",
             pictures: pictures,
             emotes: emotes,
-            previewReplies: previews
+            previewReplies: previews,
+            note: resolvedNote
         )
     }
 }
 
 private struct WebReplyListPayload: Decodable, Sendable {
     struct Upper: Decodable, Sendable {
+        let mid: Int64?
         let top: WebReplyItemBox?
     }
 
@@ -126,8 +226,17 @@ private struct WebSubReplyPayload: Decodable, Sendable {
         let count: Int?
     }
 
+    struct Upper: Decodable, Sendable {
+        let mid: Int64?
+    }
+
     let page: Page?
+    let upper: Upper?
     let root: WebReplyItemBox?
+    let replies: [WebReplyItemBox]?
+}
+
+private struct WebDialogReplyPayload: Decodable, Sendable {
     let replies: [WebReplyItemBox]?
 }
 
@@ -151,8 +260,11 @@ public struct ReplyService: Sendable {
         page: Int = 1,
         sort: Int = 2
     ) async throws -> [ReplyComment] {
-        // Primary: WBI-signed /x/v2/reply/wbi/main (mode 3 = hot, 2 = latest)
-        if let wbiURL = URL(string: "\(BiliHost.api)/x/v2/reply/wbi/main") {
+        // When logged in, `/x/v2/reply` with `pn/ps` returns complete comment pages reliably
+        // without the WBI `pagination_str` truncation bug (matching PiliPlus #3504).
+        let isLoggedIn = (try? await client.router.credentials(for: .recommend)?.isLoggedIn) ?? false
+
+        if !isLoggedIn, let wbiURL = URL(string: "\(BiliHost.api)/x/v2/reply/wbi/main") {
             let mode = sort == 0 ? 2 : 3
             let paginationJSON = page <= 1 ? "{\"offset\":\"\"}" : "{\"offset\":\"{\\\"type\\\":1,\\\"direction\\\":1,\\\"Data\\\":{\\\"cursor\\\":\(page)}}\"}"
             let wbiItems = [
@@ -172,13 +284,12 @@ public struct ReplyService: Sendable {
                 signing: .wbi
             ) {
                 let parsed = Self.mapWebReplyList(payload, oid: oid, includePinned: page == 1)
-                if !parsed.isEmpty || page > 1 {
+                if !parsed.isEmpty {
                     return parsed
                 }
             }
         }
 
-        // Fallback: legacy /x/v2/reply
         guard let url = URL(string: "\(BiliHost.api)/x/v2/reply") else {
             throw BiliAPIError.invalidURL
         }
@@ -209,16 +320,17 @@ public struct ReplyService: Sendable {
     ) -> [ReplyComment] {
         var result: [ReplyComment] = []
         var seenIDs = Set<Int64>()
+        let upperMid = payload.upper?.mid ?? 0
 
         if includePinned, let pinned = payload.upper?.top {
-            let model = pinned.toModel(defaultOid: oid, isPinned: true)
+            let model = pinned.toModel(defaultOid: oid, isPinned: true, upperMid: upperMid)
             if seenIDs.insert(model.rpid).inserted {
                 result.append(model)
             }
         }
 
         for item in payload.replies ?? [] {
-            let model = item.toModel(defaultOid: oid)
+            let model = item.toModel(defaultOid: oid, upperMid: upperMid)
             if seenIDs.insert(model.rpid).inserted {
                 result.append(model)
             }
@@ -232,19 +344,23 @@ public struct ReplyService: Sendable {
         root: Int64,
         type: Int = 1,
         page: Int = 1,
-        pageSize: Int = 20
+        pageSize: Int = 20,
+        sort: Int = 0
     ) async throws -> ReplySubPage {
         guard let url = URL(string: "\(BiliHost.api)/x/v2/reply/reply") else {
             throw BiliAPIError.invalidURL
         }
 
-        let queryItems = [
+        var queryItems = [
             SignedQueryItem(name: "oid", value: String(oid)),
             SignedQueryItem(name: "type", value: String(type)),
             SignedQueryItem(name: "root", value: String(root)),
             SignedQueryItem(name: "pn", value: String(max(1, page))),
             SignedQueryItem(name: "ps", value: String(max(1, pageSize))),
         ]
+        if sort != 0 {
+            queryItems.append(SignedQueryItem(name: "sort", value: String(sort)))
+        }
 
         let payload: WebSubReplyPayload = try await client.request(
             url: url,
@@ -254,14 +370,49 @@ public struct ReplyService: Sendable {
             signing: .none
         )
 
-        let replies = (payload.replies ?? []).map { $0.toModel(defaultOid: oid) }
+        let upperMid = payload.upper?.mid ?? 0
+        let replies = (payload.replies ?? []).map { $0.toModel(defaultOid: oid, upperMid: upperMid) }
         return ReplySubPage(
-            root: payload.root?.toModel(defaultOid: oid),
+            root: payload.root?.toModel(defaultOid: oid, upperMid: upperMid),
             replies: replies,
             page: payload.page?.num ?? page,
             pageSize: payload.page?.size ?? pageSize,
             totalCount: payload.page?.count ?? replies.count
         )
+    }
+
+    public func fetchDialogReplies(
+        oid: Int64,
+        root: Int64,
+        dialog: Int64,
+        type: Int = 1,
+        size: Int = 20,
+        minFloor: Int? = nil
+    ) async throws -> [ReplyComment] {
+        guard let url = URL(string: "\(BiliHost.api)/x/v2/reply/dialog/cursor") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        var queryItems = [
+            SignedQueryItem(name: "type", value: String(type)),
+            SignedQueryItem(name: "oid", value: String(oid)),
+            SignedQueryItem(name: "root", value: String(root)),
+            SignedQueryItem(name: "dialog", value: String(dialog)),
+            SignedQueryItem(name: "size", value: String(max(1, size))),
+        ]
+        if let minFloor {
+            queryItems.append(SignedQueryItem(name: "min_floor", value: String(minFloor)))
+        }
+
+        let payload: WebDialogReplyPayload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: queryItems,
+            role: .recommend,
+            signing: .none
+        )
+
+        return (payload.replies ?? []).map { $0.toModel(defaultOid: oid) }
     }
 
     public func postReply(
@@ -485,6 +636,7 @@ public struct ReplyService: Sendable {
         var avatar = ""
         var message = ""
         var isLiked = false
+        var isHated = false
         var isUpLiked = false
         var location = ""
         var pictures: [String] = []
@@ -548,6 +700,7 @@ public struct ReplyService: Sendable {
                         case 1:
                             if let action = cf.varintValue {
                                 isLiked = (action == 1)
+                                isHated = (action == 2)
                             }
                         case 2:
                             if let upLike = cf.varintValue {
@@ -579,6 +732,7 @@ public struct ReplyService: Sendable {
             ctime: ctime,
             replyCount: max(replyCount, previewReplies.count),
             isLiked: isLiked,
+            isHated: isHated,
             isUpLiked: isUpLiked,
             location: location,
             pictures: pictures,
@@ -587,6 +741,19 @@ public struct ReplyService: Sendable {
     }
 
     public func fetchReplyEmotes() async throws -> [ReplyEmoteItem] {
+        let packages = try await fetchReplyEmotePackages()
+        var result: [ReplyEmoteItem] = []
+        var seen = Set<String>()
+        for pkg in packages {
+            for emote in pkg.emotes {
+                guard seen.insert(emote.text).inserted else { continue }
+                result.append(emote)
+            }
+        }
+        return result
+    }
+
+    public func fetchReplyEmotePackages() async throws -> [ReplyEmotePackage] {
         guard let url = URL(string: "\(BiliHost.api)/x/emote/user/panel/web") else {
             throw BiliAPIError.invalidURL
         }
@@ -599,7 +766,9 @@ public struct ReplyService: Sendable {
                     let url: String?
                 }
 
+                let id: Int64?
                 let text: String?
+                let url: String?
                 let emote: [Emote]?
             }
 
@@ -614,25 +783,113 @@ public struct ReplyService: Sendable {
             signing: .none
         )
 
-        var result: [ReplyEmoteItem] = []
-        var seen = Set<String>()
-        for pkg in payload.packages ?? [] {
-            let pkgName = pkg.text ?? "表情"
+        var result: [ReplyEmotePackage] = []
+        for (index, pkg) in (payload.packages ?? []).enumerated() {
+            let pkgName = (pkg.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedName = pkgName.isEmpty ? "表情包 \(index + 1)" : pkgName
+            var seen = Set<String>()
+            var emotes: [ReplyEmoteItem] = []
             for emote in pkg.emote ?? [] {
                 let text = (emote.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty, seen.insert(text).inserted else { continue }
-                result.append(
+                emotes.append(
                     ReplyEmoteItem(
-                        id: emote.id ?? Int64(result.count + 1),
+                        id: emote.id ?? Int64(emotes.count + 1),
                         text: text,
                         url: BiliURLNormalizer.normalizeImageURL(emote.url ?? ""),
-                        packageName: pkgName
+                        packageName: resolvedName
                     )
                 )
             }
+            guard !emotes.isEmpty else { continue }
+            result.append(
+                ReplyEmotePackage(
+                    id: pkg.id ?? Int64(index + 1),
+                    name: resolvedName,
+                    iconURL: BiliURLNormalizer.normalizeImageURL(pkg.url ?? ""),
+                    emotes: emotes
+                )
+            )
         }
         return result
     }
+
+    public func searchMentionUsers(keyword: String) async throws -> [ReplyMentionUser] {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        guard let url = URL(string: "\(BiliHost.api)/x/web-interface/wbi/search/type") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        struct UserSearchPayload: Decodable, Sendable {
+            struct Item: Decodable, Sendable {
+                let mid: Int64?
+                let uname: String?
+                let upic: String?
+                let usign: String?
+            }
+            let result: [Item]?
+        }
+
+        let payload: UserSearchPayload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: [
+                SignedQueryItem(name: "search_type", value: "bili_user"),
+                SignedQueryItem(name: "keyword", value: trimmed),
+                SignedQueryItem(name: "page", value: "1"),
+                SignedQueryItem(name: "page_size", value: "12"),
+            ],
+            role: .recommend,
+            signing: .wbi
+        )
+
+        return (payload.result ?? []).compactMap { item in
+            guard let mid = item.mid, mid > 0 else { return nil }
+            let uname = (item.uname ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !uname.isEmpty else { return nil }
+            return ReplyMentionUser(
+                mid: mid,
+                uname: uname,
+                avatar: BiliURLNormalizer.normalizeImageURL(item.upic ?? ""),
+                sign: item.usign ?? ""
+            )
+        }
+    }
+}
+
+public struct ReplyMentionUser: Identifiable, Hashable, Sendable {
+    public let mid: Int64
+    public let uname: String
+    public let avatar: String
+    public let sign: String
+
+    public var id: Int64 { mid }
+
+    public init(mid: Int64, uname: String, avatar: String = "", sign: String = "") {
+        self.mid = mid
+        self.uname = uname
+        self.avatar = avatar
+        self.sign = sign
+    }
+}
+
+public struct ReplyEmotePackage: Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let name: String
+    public let iconURL: String
+    public let emotes: [ReplyEmoteItem]
+
+    public init(id: Int64, name: String, iconURL: String = "", emotes: [ReplyEmoteItem]) {
+        self.id = id
+        self.name = name
+        self.iconURL = iconURL
+        self.emotes = emotes
+    }
+
+    public static let builtInDefaultPackages: [ReplyEmotePackage] = [
+        ReplyEmotePackage(id: 0, name: "常用", emotes: ReplyEmoteItem.builtInDefaults)
+    ]
 }
 
 public struct ReplyEmoteItem: Identifiable, Hashable, Sendable {

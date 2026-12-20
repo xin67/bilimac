@@ -384,6 +384,8 @@ struct MultiAccountManagerView: View {
                 Text("大会员")
                     .biliFont(.badge)
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
                     .background(BiliPalette.biliPink, in: Capsule())
@@ -392,6 +394,8 @@ struct MultiAccountManagerView: View {
             Text("跟随主账号")
                 .biliFont(.badge)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1)
                 .background(BiliPalette.subtleFill, in: Capsule())
@@ -399,6 +403,8 @@ struct MultiAccountManagerView: View {
             Text("匿名/无痕")
                 .biliFont(.badge)
                 .foregroundStyle(.orange)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1)
                 .background(Color.orange.opacity(0.14), in: Capsule())
@@ -458,6 +464,8 @@ struct MultiAccountManagerView: View {
                         Text("Lv.\(account.level)")
                             .biliFont(.badge)
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.accentColor, in: Capsule())
@@ -466,6 +474,8 @@ struct MultiAccountManagerView: View {
                         Text("大会员")
                             .biliFont(.badge)
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(BiliPalette.biliPink, in: Capsule())
@@ -774,7 +784,7 @@ struct SpacePrivacySettingsView: View {
     }
 }
 
-// MARK: - 关注分组管理弹窗（新建/重命名/删除/排序）
+// MARK: - 关注分组管理弹窗（新建/重命名/删除/排序 + 分组成员查看与特别关注）
 
 struct FollowTagManagerSheetView: View {
     @Environment(\.dismiss) private var dismiss
@@ -782,6 +792,10 @@ struct FollowTagManagerSheetView: View {
     let spaceService: SpaceService
 
     @State private var tags: [FollowTagItem] = []
+    @State private var selectedTagID: Int64?
+    @State private var tagUsers: [RelationUserItem] = []
+    @State private var isLoadingUsers = false
+    @State private var specialToggledMids: Set<Int64> = []
     @State private var newTagName = ""
     @State private var editingTagID: Int64?
     @State private var editingName = ""
@@ -789,82 +803,224 @@ struct FollowTagManagerSheetView: View {
     @State private var message: String?
 
     var body: some View {
-        VStack(spacing: BiliSpacing.md) {
-            BiliSheetHeader(title: "管理关注分组", onClose: { dismiss() })
+        VStack(spacing: 0) {
+            BiliSheetHeader(
+                title: "管理关注分组",
+                subtitle: "支持新建、重命名、删除、拖拽排序，点击分组可查看成员与设置特别关注",
+                onClose: { dismiss() }
+            )
+            Divider().opacity(0.4)
 
-            HStack(spacing: BiliSpacing.sm) {
-                TextField("输入新分组名称…", text: $newTagName)
-                    .textFieldStyle(.roundedBorder)
-                Button("新建") {
-                    Task { await createTag() }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            HStack(spacing: 0) {
+                // 左侧分组列表
+                VStack(spacing: BiliSpacing.sm) {
+                    HStack(spacing: BiliSpacing.sm) {
+                        TextField("输入新分组名称…", text: $newTagName)
+                            .textFieldStyle(.roundedBorder)
+                        Button("新建") {
+                            Task { await createTag() }
+                        }
+                        .biliGlassButton(prominent: true)
+                        .disabled(newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
 
-            if isLoading && tags.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity, minHeight: 160)
-            } else {
-                List {
-                    ForEach(tags) { tag in
-                        HStack {
-                            if editingTagID == tag.id {
-                                TextField("分组名称", text: $editingName)
-                                    .textFieldStyle(.roundedBorder)
-                                Button("保存") {
-                                    Task { await saveRename(tagId: tag.id) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                Button("取消") { editingTagID = nil }
-                                    .buttonStyle(.borderless)
-                                    .controlSize(.small)
-                            } else {
-                                Text(tag.name)
-                                    .font(.subheadline)
-                                Text("(\(tag.count))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if tag.id > 0 {
-                                    Button("重命名") {
-                                        editingTagID = tag.id
-                                        editingName = tag.name
+                    if isLoading && tags.isEmpty {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        List(selection: $selectedTagID) {
+                            ForEach(tags) { tag in
+                                HStack {
+                                    if editingTagID == tag.id {
+                                        TextField("分组名称", text: $editingName)
+                                            .textFieldStyle(.roundedBorder)
+                                        Button("保存") {
+                                            Task { await saveRename(tagId: tag.id) }
+                                        }
+                                        .biliGlassButton(prominent: true)
+                                        .controlSize(.small)
+                                        Button("取消") { editingTagID = nil }
+                                            .biliGlassButton()
+                                            .controlSize(.small)
+                                    } else {
+                                        Text(tag.name)
+                                            .font(.subheadline)
+                                        Text("(\(tag.count))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        if tag.id > 0 {
+                                            Button("重命名") {
+                                                editingTagID = tag.id
+                                                editingName = tag.name
+                                            }
+                                            .biliGlassButton()
+                                            .controlSize(.small)
+
+                                            Button("删除", role: .destructive) {
+                                                Task { await deleteTag(tagId: tag.id) }
+                                            }
+                                            .biliGlassButton()
+                                            .controlSize(.small)
+                                        }
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-
-                                    Button("删除", role: .destructive) {
-                                        Task { await deleteTag(tagId: tag.id) }
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
                                 }
+                                .tag(tag.id)
+                            }
+                            .onMove { source, destination in
+                                tags.move(fromOffsets: source, toOffset: destination)
+                                Task { await persistSort() }
                             }
                         }
-                    }
-                    .onMove { source, destination in
-                        tags.move(fromOffsets: source, toOffset: destination)
-                        Task { await persistSort() }
+                        .listStyle(.inset)
                     }
                 }
-                .frame(minHeight: 220)
+                .padding(BiliSpacing.md)
+                .frame(width: 340)
+
+                Divider().opacity(0.4)
+
+                // 右侧分组成员列表
+                VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+                    if let selectedTag = tags.first(where: { $0.id == selectedTagID }) {
+                        HStack {
+                            Text("「\(selectedTag.name)」成员（\(tagUsers.count)）")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Button {
+                                Task { await loadUsers(for: selectedTag.id) }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .biliGlassButton()
+                            .controlSize(.small)
+                        }
+
+                        if isLoadingUsers {
+                            ProgressView("正在加载分组成员…")
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if tagUsers.isEmpty {
+                            ContentUnavailableView("该分组暂无关注用户", systemImage: "person.2")
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            List(tagUsers) { user in
+                                HStack(spacing: 10) {
+                                    BiliAvatarView(urlString: user.face, size: 32)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(user.uname)
+                                            .font(.subheadline.weight(.medium))
+                                            .lineLimit(1)
+                                        if !user.sign.isEmpty {
+                                            Text(user.sign)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer()
+                                    let isSpecial = selectedTag.id == -10 || specialToggledMids.contains(user.mid)
+                                    Button {
+                                        Task { await toggleSpecialFollow(mid: user.mid, currentlySpecial: isSpecial) }
+                                    } label: {
+                                        Label(
+                                            isSpecial ? "已特关" : "特别关注",
+                                            systemImage: isSpecial ? "star.fill" : "star"
+                                        )
+                                        .font(.caption)
+                                    }
+                                    .biliGlassButton(prominent: isSpecial)
+                                    .controlSize(.small)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .listStyle(.inset)
+                        }
+                    } else {
+                        ContentUnavailableView("选择左侧分组查看成员", systemImage: "tag")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .padding(BiliSpacing.md)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             if let message {
-                Text(message).font(.caption).foregroundStyle(.secondary)
+                Divider().opacity(0.35)
+                HStack {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(BiliPalette.biliPink)
+                    Spacer()
+                }
+                .padding(.horizontal, BiliSpacing.md)
+                .padding(.vertical, 8)
             }
         }
-        .padding(BiliSpacing.lg)
-        .frame(width: 440, height: 420)
+        .frame(width: 720, height: 480)
         .task { await loadTags() }
+        .onChange(of: selectedTagID) { _, newID in
+            guard let newID else {
+                tagUsers = []
+                return
+            }
+            Task { await loadUsers(for: newID) }
+        }
     }
 
     private func loadTags() async {
         isLoading = true
         defer { isLoading = false }
-        tags = (try? await spaceService.fetchFollowTags()) ?? []
+        do {
+            tags = try await spaceService.fetchFollowTags()
+            if selectedTagID == nil, let first = tags.first {
+                selectedTagID = first.id
+            }
+        } catch {
+            message = "加载分组失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func loadUsers(for tagId: Int64) async {
+        isLoadingUsers = true
+        defer { isLoadingUsers = false }
+        do {
+            guard let creds = try await accountToolsService.client.router.credentials(for: .main),
+                  creds.mid > 0 else {
+                tagUsers = []
+                return
+            }
+            let users = try await accountToolsService.fetchFollowTagUsers(
+                tagId: tagId,
+                mid: creds.mid,
+                page: 1,
+                pageSize: 50
+            )
+            tagUsers = users
+            if tagId == -10 {
+                specialToggledMids = Set(users.map(\.mid))
+            }
+        } catch {
+            tagUsers = []
+            message = "加载分组成员失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func toggleSpecialFollow(mid: Int64, currentlySpecial: Bool) async {
+        do {
+            try await accountToolsService.setSpecialFollow(mid: mid, isSpecial: !currentlySpecial)
+            if currentlySpecial {
+                specialToggledMids.remove(mid)
+                if selectedTagID == -10 {
+                    tagUsers.removeAll { $0.mid == mid }
+                }
+                message = "已取消特别关注"
+            } else {
+                specialToggledMids.insert(mid)
+                message = "已设为特别关注"
+            }
+        } catch {
+            message = "操作失败：\(error.localizedDescription)"
+        }
     }
 
     private func createTag() async {
@@ -897,6 +1053,9 @@ struct FollowTagManagerSheetView: View {
         do {
             try await accountToolsService.deleteFollowTag(tagId: tagId)
             tags.removeAll { $0.id == tagId }
+            if selectedTagID == tagId {
+                selectedTagID = tags.first?.id
+            }
             message = "分组已删除"
         } catch {
             message = error.localizedDescription

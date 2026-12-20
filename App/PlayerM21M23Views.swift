@@ -311,17 +311,57 @@ struct CustomSpeedPresetsSheetView: View {
 // MARK: - M23 点击弹幕交互菜单（点赞 / 复制 / 举报 / 屏蔽）
 
 struct ClickableDanmakuPopoverView: View {
+    private static let reportReasons: [(id: Int, label: String)] = [
+        (1, "违法违禁"),
+        (2, "色情低俗"),
+        (3, "赌博诈骗"),
+        (4, "人身攻击"),
+        (5, "侵犯隐私"),
+        (6, "垃圾广告"),
+        (7, "引战"),
+        (8, "剧透"),
+        (9, "刷屏"),
+        (10, "抢戏"),
+        (11, "视频无关"),
+        (12, "青少年不良信息"),
+    ]
+
     let cid: Int64
     let dmid: Int64
     let text: String
     let client: BiliClient
     let onBlockKeyword: (String) -> Void
     let toastCenter: BiliToastCenter
+    var isInitiallyLiked: Bool = false
+    var onLikeChanged: ((Bool) -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var isBusy = false
-    @State private var isLiked = false
+    @State private var isLiked: Bool
+
+    init(
+        cid: Int64,
+        dmid: Int64,
+        text: String,
+        client: BiliClient,
+        onBlockKeyword: @escaping (String) -> Void,
+        toastCenter: BiliToastCenter,
+        isInitiallyLiked: Bool = false,
+        onLikeChanged: ((Bool) -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.cid = cid
+        self.dmid = dmid
+        self.text = text
+        self.client = client
+        self.onBlockKeyword = onBlockKeyword
+        self.toastCenter = toastCenter
+        self.isInitiallyLiked = isInitiallyLiked
+        self.onLikeChanged = onLikeChanged
+        self.onDismiss = onDismiss
+        _isLiked = State(initialValue: isInitiallyLiked)
+    }
 
     private func closeCard() {
         if let onDismiss {
@@ -375,14 +415,34 @@ struct ClickableDanmakuPopoverView: View {
                     closeCard()
                 }
 
-                danmakuActionButton(title: "举报", icon: "flag", tint: .red) {
-                    Task { await reportDanmaku() }
+                Menu {
+                    ForEach(Self.reportReasons, id: \.id) { reason in
+                        Button(reason.label) {
+                            Task { await reportDanmaku(reason: reason.id, label: reason.label) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "flag")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("举报")
+                            .biliFont(.controlLabel)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(maxWidth: .infinity)
             }
             .disabled(isBusy)
         }
         .padding(12)
-        .frame(width: 300)
+        .frame(width: 308)
     }
 
     private func danmakuActionButton(
@@ -415,8 +475,8 @@ struct ClickableDanmakuPopoverView: View {
         do {
             try await DanmakuCloudService(client: client).likeDanmaku(cid: cid, dmid: dmid, isLike: targetLike)
             isLiked = targetLike
+            onLikeChanged?(targetLike)
             toastCenter.show(targetLike ? "已点赞该弹幕" : "已取消弹幕点赞", systemImage: targetLike ? "hand.thumbsup.fill" : "hand.thumbsup")
-            closeCard()
         } catch BiliAPIError.unauthenticated {
             toastCenter.show("请先扫码登录账号后再点赞弹幕", systemImage: "person.crop.circle.badge.exclamationmark")
         } catch {
@@ -424,12 +484,12 @@ struct ClickableDanmakuPopoverView: View {
         }
     }
 
-    private func reportDanmaku() async {
+    private func reportDanmaku(reason: Int, label: String) async {
         isBusy = true
         defer { isBusy = false }
         do {
-            try await DanmakuCloudService(client: client).reportDanmaku(cid: cid, dmid: dmid)
-            toastCenter.show("已提交弹幕举报", systemImage: "flag.fill")
+            try await DanmakuCloudService(client: client).reportDanmaku(cid: cid, dmid: dmid, reason: reason)
+            toastCenter.show("已提交弹幕举报（\(label)）", systemImage: "flag.fill")
             closeCard()
         } catch BiliAPIError.unauthenticated {
             toastCenter.show("请先扫码登录账号后再举报弹幕", systemImage: "person.crop.circle.badge.exclamationmark")

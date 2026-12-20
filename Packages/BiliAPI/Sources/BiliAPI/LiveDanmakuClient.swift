@@ -23,53 +23,139 @@ public actor LiveDanmakuClient {
         let (stream, cont) = AsyncStream<LiveRealtimeEvent>.makeStream()
         self.continuation = cont
 
-        guard let targetHost = serverInfo.hosts.first,
-              let wsURL = URL(string: "wss://\(targetHost.host):\(targetHost.wssPort)/sub") else {
+        guard !serverInfo.hosts.isEmpty else {
             cont.yield(.disconnected("暂无可用的直播弹幕服务器"))
             cont.finish()
             return stream
         }
 
-        var request = URLRequest(url: wsURL)
-        request.setValue(BiliAppCreds.webUserAgent, forHTTPHeaderField: "User-Agent")
-
-        let task = session.webSocketTask(with: request)
-        self.webSocketTask = task
-        task.resume()
-
-        var authPayload: [String: Any] = [
-            "uid": max(0, uid),
-            "roomid": roomId,
-            "protover": 3,
-            "platform": "web",
-            "type": 2,
-            "key": serverInfo.token,
-        ]
-        if !buvid.isEmpty {
-            authPayload["buvid"] = buvid
-        }
-        if let jsonData = try? JSONSerialization.data(withJSONObject: authPayload) {
-            let authPacket = Self.encodePacket(operation: 7, body: jsonData)
-            task.send(.data(authPacket)) { _ in }
-            let initialHeartbeat = Self.encodePacket(operation: 2, body: Data("[object Object]".utf8))
-            task.send(.data(initialHeartbeat)) { _ in }
-        }
-
-        cont.yield(.connected)
-
-        self.heartbeatTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
-                guard !Task.isCancelled else { return }
-                await self?.sendHeartbeat()
-            }
-        }
-
         self.receiveTask = Task { [weak self] in
-            await self?.receiveLoop()
+            await self?.connectWithFailoverAndReconnect(
+                roomId: roomId,
+                uid: uid,
+                buvid: buvid,
+                serverInfo: serverInfo
+            )
         }
 
         return stream
+    }
+
+    private func connectWithFailoverAndReconnect(
+        roomId: Int64,
+        uid: Int64,
+        buvid: String,
+        serverInfo: LiveDanmakuServerInfo
+    ) async {
+        let hosts = serverInfo.hosts
+        let maxReconnectRounds = 5
+        var hostCursor = 0
+        var reconnectAttempt = 0
+
+        while !Task.isCancelled {
+            let targetHost = hosts[hostCursor % hosts.count]
+            hostCursor += 1
+
+            guard let wsURL = URL(string: "wss://\(targetHost.host):\(targetHost.wssPort)/sub") else {
+                if hostCursor >= hosts.count {
+                    continuation?.yield(.disconnected("弹幕服务器地址无效"))
+                    continuation?.finish()
+                    return
+                }
+                continue
+            }
+
+            var request = URLRequest(url: wsURL)
+            request.setValue(BiliAppCreds.webUserAgent, forHTTPHeaderField: "User-Agent")
+
+            let task = session.webSocketTask(with: request)
+            self.webSocketTask = task
+            task.resume()
+
+            var authPayload: [String: Any] = [
+                "uid": max(0, uid),
+                "roomid": roomId,
+                "protover": 3,
+                "platform": "web",
+                "type": 2,
+                "key": serverInfo.token,
+            ]
+            if !buvid.isEmpty {
+                authPayload["buvid"] = buvid
+            }
+            if let jsonData = try? JSONSerialization.data(withJSONObject: authPayload) {
+                let authPacket = Self.encodePacket(operation: 7, body: jsonData)
+                task.send(.data(authPacket)) { _ in }
+                let initialHeartbeat = Self.encodePacket(operation: 2, body: Data("[object Object]".utf8))
+                task.send(.data(initialHeartbeat)) { _ in }
+            }
+
+            heartbeatTask?.cancel()
+            heartbeatTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30))
+                    guard !Task.isCancelled else { return }
+                    await self?.sendHeartbeat()
+                }
+            }
+
+            var receivedAnyPacket = false
+            var lastError: Error?
+
+            while !Task.isCancelled {
+                do {
+                    let message = try await task.receive()
+                    if !receivedAnyPacket {
+                        receivedAnyPacket = true
+                        reconnectAttempt = 0
+                        continuation?.yield(.connected)
+                    }
+                    switch message {
+                    case let .data(data):
+                        let events = Self.decodePackets(from: data)
+                        for event in events {
+                            continuation?.yield(event)
+                        }
+                    case let .string(text):
+                        if let data = text.data(using: .utf8) {
+                            let events = Self.decodePackets(from: data)
+                            for event in events {
+                                continuation?.yield(event)
+                            }
+                        }
+                    @unknown default:
+                        break
+                    }
+                } catch {
+                    lastError = error
+                    break
+                }
+            }
+
+            heartbeatTask?.cancel()
+            heartbeatTask = nil
+            task.cancel(with: .normalClosure, reason: nil)
+            if webSocketTask === task {
+                webSocketTask = nil
+            }
+
+            guard !Task.isCancelled else { return }
+
+            continuation?.yield(.disconnected(lastError?.localizedDescription))
+
+            if !receivedAnyPacket && hostCursor < hosts.count {
+                continue
+            }
+
+            reconnectAttempt += 1
+            if reconnectAttempt > maxReconnectRounds {
+                continuation?.finish()
+                return
+            }
+
+            let backoffSeconds = min(15, 2 * reconnectAttempt)
+            try? await Task.sleep(for: .seconds(backoffSeconds))
+        }
     }
 
     public func disconnect() {
@@ -87,39 +173,6 @@ public actor LiveDanmakuClient {
         guard let task = webSocketTask else { return }
         let packet = Self.encodePacket(operation: 2, body: Data("[object Object]".utf8))
         task.send(.data(packet)) { _ in }
-    }
-
-    private func receiveLoop() async {
-        while !Task.isCancelled, let task = webSocketTask {
-            do {
-                let message = try await task.receive()
-                switch message {
-                case let .data(data):
-                    let events = Self.decodePackets(from: data)
-                    for event in events {
-                        continuation?.yield(event)
-                    }
-                case let .string(text):
-                    if let data = text.data(using: .utf8) {
-                        let events = Self.decodePackets(from: data)
-                        for event in events {
-                            continuation?.yield(event)
-                        }
-                    }
-                @unknown default:
-                    break
-                }
-            } catch {
-                heartbeatTask?.cancel()
-                heartbeatTask = nil
-                webSocketTask = nil
-                if !Task.isCancelled {
-                    continuation?.yield(.disconnected(error.localizedDescription))
-                    continuation?.finish()
-                }
-                break
-            }
-        }
     }
 
     public static func encodePacket(operation: UInt32, body: Data, protocolVersion: UInt16 = 1) -> Data {
@@ -212,6 +265,7 @@ public actor LiveDanmakuClient {
             var fontSize = 25
             var emoteURL = ""
             var replyName = ""
+            var dmid = ""
             if let meta = info[0] as? [Any] {
                 if meta.count > 1, let m = meta[1] as? NSNumber { mode = m.intValue }
                 if meta.count > 2, let f = meta[2] as? NSNumber { fontSize = f.intValue }
@@ -227,6 +281,9 @@ public actor LiveDanmakuClient {
                     if let r = extraDict["reply_uname"] as? String {
                         replyName = r
                     }
+                    if let idStr = extraDict["id_str"] as? String {
+                        dmid = idStr
+                    }
                 }
             }
             var medalName = ""
@@ -241,6 +298,7 @@ public actor LiveDanmakuClient {
             }
             return .danmaku(
                 LiveDanmakuChatMessage(
+                    dmid: dmid,
                     uid: uid,
                     uname: uname,
                     text: text,
@@ -269,6 +327,12 @@ public actor LiveDanmakuClient {
             }
         }
 
+        if cmd == "ROOM_CHANGE", let dataObj = obj["data"] as? [String: Any] {
+            if let title = dataObj["title"] as? String, !title.isEmpty {
+                return .roomTitleChanged(title)
+            }
+        }
+
         if cmd == "LIVE" {
             return .liveStatusChanged(1)
         }
@@ -277,23 +341,46 @@ public actor LiveDanmakuClient {
             return .liveStatusChanged(0)
         }
 
-        if cmd.hasPrefix("SUPER_CHAT_MESSAGE"), let sc = obj["data"] as? [String: Any] {
+        if cmd == "SUPER_CHAT_MESSAGE_DELETE", let dataObj = obj["data"] as? [String: Any] {
+            if let rawIds = dataObj["ids"] as? [Any] {
+                let ids = rawIds.compactMap { ($0 as? NSNumber)?.int64Value }
+                if !ids.isEmpty {
+                    return .superChatDeleted(ids)
+                }
+            }
+            return nil
+        }
+
+        if cmd == "SUPER_CHAT_MESSAGE" || cmd == "SUPER_CHAT_MESSAGE_JPN", let sc = obj["data"] as? [String: Any] {
             let id = (sc["id"] as? NSNumber)?.int64Value ?? Int64(Date().timeIntervalSince1970 * 1000)
             let uid = (sc["uid"] as? NSNumber)?.int64Value ?? 0
             let userInfo = sc["user_info"] as? [String: Any]
             let uname = (userInfo?["uname"] as? String) ?? "观众"
+            let face = (userInfo?["face"] as? String) ?? ""
             let price = (sc["price"] as? NSNumber)?.intValue ?? 0
             let message = (sc["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let bgHex = (sc["background_bottom_color"] as? String) ?? "#2A60B2"
+            let headerHex = (sc["background_color"] as? String) ?? "#EDF5FF"
+            let fontHex = (sc["message_font_color"] as? String) ?? "#FFFFFF"
+            let startTime = (sc["start_time"] as? NSNumber)?.int64Value ?? Int64(Date().timeIntervalSince1970)
+            let timeSec = (sc["time"] as? NSNumber)?.int64Value ?? 60
+            let endTime = (sc["end_time"] as? NSNumber)?.int64Value ?? (startTime + timeSec)
+            let token = (sc["token"] as? String) ?? ""
             guard !message.isEmpty else { return nil }
             return .superChat(
                 LiveSuperChatItem(
                     id: id,
                     uid: uid,
                     uname: uname,
+                    face: face,
                     price: price,
                     message: message,
-                    backgroundColorHex: bgHex
+                    backgroundColorHex: bgHex,
+                    backgroundHeaderHex: headerHex,
+                    messageFontColorHex: fontHex,
+                    startTime: startTime,
+                    endTime: endTime,
+                    token: token
                 )
             )
         }

@@ -352,15 +352,19 @@ struct FavFolderOrganizerSheetView: View {
                     Spacer()
                     Button("保存") {
                         Task {
-                            try? await FavM27Service(client: client).editFavFolder(
-                                mediaId: folder.id,
-                                title: editTitle,
-                                intro: editIntro,
-                                isPublic: editPublic
-                            )
-                            toastCenter.show("收藏夹已更新", systemImage: "checkmark.circle.fill")
-                            editingFolder = nil
-                            onSaved()
+                            do {
+                                try await FavM27Service(client: client).editFavFolder(
+                                    mediaId: folder.id,
+                                    title: editTitle,
+                                    intro: editIntro,
+                                    isPublic: editPublic
+                                )
+                                toastCenter.show("收藏夹已更新", systemImage: "checkmark.circle.fill")
+                                editingFolder = nil
+                                onSaved()
+                            } catch {
+                                toastCenter.show("更新失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
+                            }
                         }
                     }
                     .biliGlassButton(prominent: true)
@@ -387,25 +391,56 @@ struct FavFolderOrganizerSheetView: View {
 
 // MARK: - M27 直播间全屏 SuperChat 悬浮层
 
+extension Color {
+    init(liveHex hex: String, fallback: Color = Color(red: 0.16, green: 0.38, blue: 0.70)) {
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "#", with: "")
+        guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else {
+            self = fallback
+            return
+        }
+        let r = Double((value >> 16) & 0xFF) / 255.0
+        let g = Double((value >> 8) & 0xFF) / 255.0
+        let b = Double(value & 0xFF) / 255.0
+        self = Color(red: r, green: g, blue: b)
+    }
+}
+
 struct LiveFullscreenSuperChatOverlay: View {
     let superChats: [LiveSuperChatItem]
     let scale: Double
     let opacity: Double
 
     var body: some View {
-        if !superChats.isEmpty {
+        let activeItems = superChats.filter { !$0.isExpired() }
+        if !activeItems.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(superChats.prefix(4)) { sc in
-                    VStack(alignment: .leading, spacing: 3) {
+                ForEach(activeItems.prefix(4)) { sc in
+                    let accent = Color(liveHex: sc.backgroundColorHex)
+                    VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
+                            if !sc.face.isEmpty {
+                                BiliAvatarView(urlString: sc.face, size: 18)
+                            }
                             Text(sc.uname)
                                 .biliFont(.controlLabel)
                                 .fontWeight(.semibold)
                                 .foregroundStyle(.white)
-                            Spacer()
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if let remaining = sc.remainingSeconds(), remaining > 0 {
+                                Text("\(remaining)s")
+                                    .biliFont(.badge)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white.opacity(0.8))
+                            }
                             Text("¥\(sc.price)")
                                 .biliFont(.badge)
-                                .foregroundStyle(.yellow)
+                                .fontWeight(.bold)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(accent.opacity(0.85), in: Capsule())
                         }
                         Text(sc.message)
                             .biliFont(.meta)
@@ -414,11 +449,16 @@ struct LiveFullscreenSuperChatOverlay: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
-                    .biliGlass(.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous), dimming: 0.32)
+                    .background(accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(accent.opacity(0.6), lineWidth: 0.8)
+                    )
+                    .biliGlass(.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous), dimming: 0.24)
                 }
             }
-            .frame(width: 260)
-            .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: 272)
+            .scaleEffect(scale, anchor: .bottomLeading)
             .opacity(opacity)
             .allowsHitTesting(false)
         }
@@ -571,6 +611,7 @@ struct LivePhotoPreviewView: View {
 
     @State private var playMotion = true
     @State private var player: AVPlayer?
+    @State private var endObserver: NSObjectProtocol?
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -601,7 +642,10 @@ struct LivePhotoPreviewView: View {
             let avPlayer = AVPlayer(url: url)
             avPlayer.isMuted = true
             avPlayer.actionAtItemEnd = .none
-            NotificationCenter.default.addObserver(
+            if let existing = endObserver {
+                NotificationCenter.default.removeObserver(existing)
+            }
+            endObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,
                 object: avPlayer.currentItem,
                 queue: .main
@@ -613,6 +657,10 @@ struct LivePhotoPreviewView: View {
             if playMotion { avPlayer.play() }
         }
         .onDisappear {
+            if let observer = endObserver {
+                NotificationCenter.default.removeObserver(observer)
+                endObserver = nil
+            }
             player?.pause()
             player = nil
         }

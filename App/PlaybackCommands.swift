@@ -13,6 +13,8 @@ final class PlaybackCommandTarget {
     let canSkipSponsorSegment: () -> Bool
     let toggleFullscreen: () -> Void
     let toggleInAppFullscreen: () -> Void
+    let adjustBrightness: (Double) -> Void
+    let resetBrightness: () -> Void
 
     init(
         togglePlayPause: @escaping () -> Void,
@@ -25,7 +27,9 @@ final class PlaybackCommandTarget {
         skipCurrentSponsorSegment: @escaping () -> Void,
         canSkipSponsorSegment: @escaping () -> Bool,
         toggleFullscreen: @escaping () -> Void = {},
-        toggleInAppFullscreen: @escaping () -> Void = {}
+        toggleInAppFullscreen: @escaping () -> Void = {},
+        adjustBrightness: @escaping (Double) -> Void = { _ in },
+        resetBrightness: @escaping () -> Void = {}
     ) {
         self.togglePlayPause = togglePlayPause
         self.seekRelative = seekRelative
@@ -38,6 +42,8 @@ final class PlaybackCommandTarget {
         self.canSkipSponsorSegment = canSkipSponsorSegment
         self.toggleFullscreen = toggleFullscreen
         self.toggleInAppFullscreen = toggleInAppFullscreen
+        self.adjustBrightness = adjustBrightness
+        self.resetBrightness = resetBrightness
     }
 }
 
@@ -95,6 +101,26 @@ struct PlaybackCommands: Commands {
                 target?.toggleMute()
             }
             .keyboardShortcut("m", modifiers: [.command, .option])
+            .disabled(target == nil)
+
+            Divider()
+
+            Button("提高画面亮度") {
+                target?.adjustBrightness(0.1)
+            }
+            .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+            .disabled(target == nil)
+
+            Button("降低画面亮度") {
+                target?.adjustBrightness(-0.1)
+            }
+            .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+            .disabled(target == nil)
+
+            Button("重置画面亮度") {
+                target?.resetBrightness()
+            }
+            .keyboardShortcut("0", modifiers: [.command, .option])
             .disabled(target == nil)
 
             Divider()

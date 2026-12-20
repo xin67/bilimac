@@ -276,6 +276,9 @@ public extension LiveService {
         appendField("mode", "1")
         if let dmType {
             appendField("dm_type", String(dmType))
+            if dmType == 1 {
+                appendField("emoticonOptions", "[object Object]")
+            }
         }
         appendField("fontsize", "25")
         appendField("rnd", String(Int(Date().timeIntervalSince1970)))
@@ -311,54 +314,7 @@ public struct WhisperSessionPrivacy: Sendable, Equatable {
 
 public extension MessageService {
     func fetchSecondarySessions(sessionType: Int = 2, size: Int = 20) async throws -> [WhisperSession] {
-        guard let url = URL(string: "\(BiliHost.vc)/session_svr/v1/session_svr/get_sessions") else {
-            throw BiliAPIError.invalidURL
-        }
-        struct Payload: Decodable, Sendable {
-            struct Session: Decodable, Sendable {
-                struct LastMsg: Decodable, Sendable {
-                    let content: String?
-                    let timestamp: Int64?
-                }
-                let talkerId: Int64
-                let unreadCount: Int?
-                let lastMsg: LastMsg?
-                private enum CodingKeys: String, CodingKey {
-                    case talkerId = "talker_id"
-                    case unreadCount = "unread_count"
-                    case lastMsg = "last_msg"
-                }
-            }
-            let sessionList: [Session]?
-            private enum CodingKeys: String, CodingKey {
-                case sessionList = "session_list"
-            }
-        }
-        let payload: Payload = try await client.request(
-            url: url,
-            method: .get,
-            queryItems: [
-                SignedQueryItem(name: "session_type", value: String(sessionType)),
-                SignedQueryItem(name: "group_fold", value: "1"),
-                SignedQueryItem(name: "unfollow_fold", value: "1"),
-                SignedQueryItem(name: "sort_rule", value: "2"),
-                SignedQueryItem(name: "size", value: String(size)),
-                SignedQueryItem(name: "mobi_app", value: "web"),
-            ],
-            role: .main,
-            signing: .none
-        )
-        return (payload.sessionList ?? []).map { session in
-            WhisperSession(
-                talkerId: session.talkerId,
-                sessionType: sessionType,
-                unreadCount: session.unreadCount ?? 0,
-                lastMessageText: session.lastMsg?.content ?? "",
-                lastTimestamp: session.lastMsg?.timestamp ?? 0,
-                talkerName: "UID \(session.talkerId)",
-                talkerFace: ""
-            )
-        }
+        try await WhisperM26Service(client: client).fetchUnfollowedSessions(size: size)
     }
 
     func setSessionTop(talkerId: Int64, isTop: Bool) async throws {

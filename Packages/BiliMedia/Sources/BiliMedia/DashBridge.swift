@@ -13,11 +13,17 @@ public protocol MediaByteFetching: Sendable {
 
 public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
     private let session: URLSession
+    /// Tracks the last CDN host that succeeded quickly so subsequent segments try it first.
+    private let stickyFastHost = OSAllocatedUnfairLock<String?>(initialState: nil)
 
     public init(sessionConfiguration: URLSessionConfiguration? = nil) {
         let config = (sessionConfiguration?.copy() as? URLSessionConfiguration) ?? .ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
+        config.httpMaximumConnectionsPerHost = 8
+        config.timeoutIntervalForRequest = 12.0
+        config.timeoutIntervalForResource = 30.0
+        config.waitsForConnectivity = false
         self.session = URLSession(configuration: config)
     }
 
@@ -31,16 +37,32 @@ public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
             throw BiliMediaError.invalidSource("No upstream URLs provided for track")
         }
 
+        let orderedURLs: [URL] = {
+            guard urls.count > 1, let fastHost = stickyFastHost.withLock({ $0 }) else { return urls }
+            if let idx = urls.firstIndex(where: { $0.host?.lowercased() == fastHost }), idx > 0 {
+                var promoted = urls
+                let winner = promoted.remove(at: idx)
+                promoted.insert(winner, at: 0)
+                return promoted
+            }
+            return urls
+        }()
+
         var lastError: Error = BiliMediaError.upstreamFailed("All upstream URLs failed")
 
-        for url in urls {
+        for (index, url) in orderedURLs.enumerated() {
             try Task.checkCancellation()
 
             var request = URLRequest(url: url)
             request.httpMethod = "GET"
+            // Fail fast on slow/stalled primary edges when backup CDN URLs are available
+            // so AVPlayer never hits its 5s CoreMedia -12889 timeout.
+            let isLastCandidate = (index == orderedURLs.count - 1)
+            request.timeoutInterval = isLastCandidate ? 12.0 : 4.0
             request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             request.setValue(byteRange.rangeHeaderValue, forHTTPHeaderField: "Range")
+            request.setValue("keep-alive", forHTTPHeaderField: "Connection")
 
             do {
                 let (data, response) = try await session.data(for: request)
@@ -49,9 +71,15 @@ public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
                     continue
                 }
                 if http.statusCode == 206 {
+                    if let host = url.host?.lowercased() {
+                        stickyFastHost.withLock { $0 = host }
+                    }
                     return data
                 }
                 if http.statusCode == 200 {
+                    if let host = url.host?.lowercased() {
+                        stickyFastHost.withLock { $0 = host }
+                    }
                     let start = Int(byteRange.lower)
                     let end = Int(byteRange.upper)
                     if start >= 0 && end < data.count {
@@ -107,7 +135,14 @@ public final class DashBridge: Sendable {
         var connections: [UUID: NWConnection] = [:]
         var tasks: [UUID: Task<Void, Never>] = [:]
         var initCache: [String: Data] = [:]
+        /// Bounded rolling in-memory segment cache (`"v/0.m4s"`, `"a/0.m4s"`, etc.) for zero-RTT playback.
+        var segmentCache: [String: Data] = [:]
+        var segmentCacheOrder: [String] = []
+        var segmentCacheBytes: Int = 0
+        var inFlightPrefetches: [String: Task<Data, Error>] = [:]
     }
+
+    private static let maxSegmentCacheBytes = 24 * 1024 * 1024
 
     private let fetcher: any MediaByteFetching
     private let queue: DispatchQueue
@@ -165,6 +200,18 @@ public final class DashBridge: Sendable {
             userAgent: source.userAgent
         )
 
+        async let audioInitData: Data? = { [fetcher] in
+            guard let audio = source.audio, let (aInitSpan, _) = audioRanges else {
+                return nil
+            }
+            return try? await fetcher.fetch(
+                urls: audio.urls,
+                byteRange: aInitSpan,
+                referer: source.referer,
+                userAgent: source.userAgent
+            )
+        }()
+
         async let audioSidxData: Data? = { [fetcher] in
             guard let audio = source.audio, let (_, aIndexSpan) = audioRanges else {
                 return nil
@@ -177,7 +224,7 @@ public final class DashBridge: Sendable {
             )
         }()
 
-        let (vInitBytes, vBytes, aBytes) = try await (videoInitData, videoSidxData, audioSidxData)
+        let (vInitBytes, vBytes, aInitBytes, aBytes) = try await (videoInitData, videoSidxData, audioInitData, audioSidxData)
         let videoInitInspection = MP4InitPatcher.inspectAndPatchVideoInit(vInitBytes)
         let (_, videoSegments) = try SegmentIndexParser.parse(vBytes, beginning: videoIndexSpan.lower)
         let videoPlaylist = Self.buildMediaPlaylist(segments: videoSegments)
@@ -234,6 +281,18 @@ public final class DashBridge: Sendable {
             $0.session = session
             $0.initCache.removeAll()
             $0.initCache["v/init.mp4"] = videoInitInspection.patchedData
+            if let aInitBytes {
+                $0.initCache["a/init.mp4"] = aInitBytes
+            }
+            $0.segmentCache.removeAll()
+            $0.segmentCacheOrder.removeAll()
+            $0.segmentCacheBytes = 0
+        }
+
+        // Proactively warm the first 2 video & audio segments in parallel while AVPlayer parses master.m3u8
+        prefetchSegments(trackPrefix: "v", track: videoTrack, indices: [0, 1], source: source)
+        if let audioTrack {
+            prefetchSegments(trackPrefix: "a", track: audioTrack, indices: [0, 1], source: source)
         }
 
         let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
@@ -281,18 +340,23 @@ public final class DashBridge: Sendable {
     }
 
     public func close() {
-        let resources: (NWListener?, [NWConnection], [Task<Void, Never>]) = state.withLock { st in
+        let resources: (NWListener?, [NWConnection], [Task<Void, Never>], [Task<Data, Error>]) = state.withLock { st in
             st.isClosed = true
             let listener = st.listener
             let connections = Array(st.connections.values)
             let tasks = Array(st.tasks.values)
+            let prefetches = Array(st.inFlightPrefetches.values)
             st.listener = nil
             st.port = nil
             st.session = nil
             st.connections.removeAll()
             st.tasks.removeAll()
             st.initCache.removeAll()
-            return (listener, connections, tasks)
+            st.segmentCache.removeAll()
+            st.segmentCacheOrder.removeAll()
+            st.segmentCacheBytes = 0
+            st.inFlightPrefetches.removeAll()
+            return (listener, connections, tasks, prefetches)
         }
 
         resources.0?.stateUpdateHandler = nil
@@ -302,8 +366,84 @@ public final class DashBridge: Sendable {
         for task in resources.2 {
             task.cancel()
         }
+        for prefetch in resources.3 {
+            prefetch.cancel()
+        }
         for connection in resources.1 {
             connection.cancel()
+        }
+    }
+
+    // MARK: - Rolling Segment Prefetch Cache
+
+    private func prefetchSegments(
+        trackPrefix: String,
+        track: IndexedTrack,
+        indices: [Int],
+        source: MediaPlaybackSource
+    ) {
+        for idx in indices {
+            guard idx >= 0, idx < track.segments.count else { continue }
+            let key = "\(trackPrefix)/\(idx).m4s"
+            let span = track.segments[idx].bytes
+            // Skip prefetching abnormally huge single segments (> 10 MB)
+            guard span.count <= 10 * 1024 * 1024 else { continue }
+
+            let shouldStart = state.withLock { st -> Bool in
+                guard !st.isClosed else { return false }
+                if st.segmentCache[key] != nil || st.inFlightPrefetches[key] != nil {
+                    return false
+                }
+                return true
+            }
+            guard shouldStart else { continue }
+
+            let prefetchTask = Task<Data, Error> { [weak self, fetcher] in
+                let data = try await fetcher.fetch(
+                    urls: track.descriptor.urls,
+                    byteRange: span,
+                    referer: source.referer,
+                    userAgent: source.userAgent
+                )
+                self?.storeSegmentInCache(key: key, data: data)
+                return data
+            }
+
+            state.withLock { st in
+                if st.isClosed {
+                    prefetchTask.cancel()
+                } else {
+                    st.inFlightPrefetches[key] = prefetchTask
+                }
+            }
+
+            // Clean up inFlightPrefetches entry upon completion
+            Task { [weak self] in
+                _ = try? await prefetchTask.value
+                self?.state.withLock { st in
+                    _ = st.inFlightPrefetches.removeValue(forKey: key)
+                }
+            }
+        }
+    }
+
+    private func storeSegmentInCache(key: String, data: Data) {
+        state.withLock { st in
+            guard !st.isClosed else { return }
+            if let existing = st.segmentCache[key] {
+                st.segmentCacheBytes -= existing.count
+                st.segmentCacheOrder.removeAll { $0 == key }
+            }
+            st.segmentCache[key] = data
+            st.segmentCacheOrder.append(key)
+            st.segmentCacheBytes += data.count
+
+            while st.segmentCacheBytes > Self.maxSegmentCacheBytes, !st.segmentCacheOrder.isEmpty {
+                let oldestKey = st.segmentCacheOrder.removeFirst()
+                if let removed = st.segmentCache.removeValue(forKey: oldestKey) {
+                    st.segmentCacheBytes -= removed.count
+                }
+            }
         }
     }
 
@@ -472,6 +612,7 @@ public final class DashBridge: Sendable {
                 track: session.video,
                 span: session.video.initSpan,
                 cacheKey: "v/init.mp4",
+                segmentKey: nil,
                 source: session.source,
                 rangeHeader: request.headers["range"],
                 headOnly: headOnly,
@@ -488,6 +629,7 @@ public final class DashBridge: Sendable {
                 track: audio,
                 span: audio.initSpan,
                 cacheKey: "a/init.mp4",
+                segmentKey: nil,
                 source: session.source,
                 rangeHeader: request.headers["range"],
                 headOnly: headOnly,
@@ -503,10 +645,19 @@ public final class DashBridge: Sendable {
                     sendNotFound(on: connection, connectionID: connectionID, headOnly: headOnly)
                     return
                 }
+                if !headOnly {
+                    prefetchSegments(
+                        trackPrefix: "v",
+                        track: session.video,
+                        indices: [segIdx + 1, segIdx + 2],
+                        source: session.source
+                    )
+                }
                 serveTrackSpan(
                     track: session.video,
                     span: session.video.segments[segIdx].bytes,
                     cacheKey: nil,
+                    segmentKey: "v/\(segIdx).m4s",
                     source: session.source,
                     rangeHeader: request.headers["range"],
                     headOnly: headOnly,
@@ -521,10 +672,19 @@ public final class DashBridge: Sendable {
                     sendNotFound(on: connection, connectionID: connectionID, headOnly: headOnly)
                     return
                 }
+                if !headOnly {
+                    prefetchSegments(
+                        trackPrefix: "a",
+                        track: audio,
+                        indices: [segIdx + 1, segIdx + 2],
+                        source: session.source
+                    )
+                }
                 serveTrackSpan(
                     track: audio,
                     span: audio.segments[segIdx].bytes,
                     cacheKey: nil,
+                    segmentKey: "a/\(segIdx).m4s",
                     source: session.source,
                     rangeHeader: request.headers["range"],
                     headOnly: headOnly,
@@ -541,6 +701,7 @@ public final class DashBridge: Sendable {
         track: IndexedTrack,
         span: ByteSpan,
         cacheKey: String?,
+        segmentKey: String?,
         source: MediaPlaybackSource,
         rangeHeader: String?,
         headOnly: Bool,
@@ -598,6 +759,24 @@ public final class DashBridge: Sendable {
             return
         }
 
+        if let segmentKey, let cachedSegment = state.withLock({ $0.segmentCache[segmentKey] }) {
+            let sliced = Self.sliceData(cachedSegment, lower: requestedRange.lower, upper: requestedRange.upper)
+            sendMediaResponse(
+                body: sliced,
+                contentLength: Int64(sliced.count),
+                totalLength: totalLength,
+                range: requestedRange,
+                mimeType: track.mimeType,
+                on: connection,
+                connectionID: connectionID
+            )
+            return
+        }
+
+        let inFlightTask: Task<Data, Error>? = segmentKey.flatMap { key in
+            state.withLock { $0.inFlightPrefetches[key] }
+        }
+
         let taskID = UUID()
         let task = Task { [weak self, fetcher] in
             defer { self?.removeTask(taskID) }
@@ -625,6 +804,13 @@ public final class DashBridge: Sendable {
                         lower: requestedRange.lower,
                         upper: requestedRange.upper
                     )
+                } else if let inFlightTask {
+                    let fullSegment = try await inFlightTask.value
+                    upstreamData = Self.sliceData(
+                        fullSegment,
+                        lower: requestedRange.lower,
+                        upper: requestedRange.upper
+                    )
                 } else {
                     let upstreamSpan = try ByteSpan(
                         lower: span.lower + requestedRange.lower,
@@ -636,6 +822,9 @@ public final class DashBridge: Sendable {
                         referer: source.referer,
                         userAgent: source.userAgent
                     )
+                    if let segmentKey, !requestedRange.isPartial {
+                        self.storeSegmentInCache(key: segmentKey, data: upstreamData)
+                    }
                 }
 
                 guard !Task.isCancelled else { return }

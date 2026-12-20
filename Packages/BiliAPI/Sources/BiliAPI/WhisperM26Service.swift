@@ -299,23 +299,155 @@ public struct WhisperM26Service: Sendable {
         }
     }
 
-    /// 更新私信与消息通知设置（/link_setting/v1/link_setting/set）
-    public func updateLinkAndGlobalSettings(
-        global: WhisperGlobalSettings,
-        links: WhisperLinkSettings
+    /// 标记私信会话为已读（/session_svr/v1/session_svr/update_ack）
+    public func markSessionRead(
+        talkerId: Int64,
+        sessionType: Int = 1,
+        ackSeqno: Int64 = 0
     ) async throws {
         guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
             throw BiliAPIError.unauthenticated
         }
-        guard let url = URL(string: "\(BiliHost.vc)/link_setting/v1/link_setting/set") else {
+        guard let url = URL(string: "\(BiliHost.vc)/session_svr/v1/session_svr/update_ack") else {
             throw BiliAPIError.invalidURL
         }
+        var pairs: [(String, String)] = [
+            ("talker_id", String(talkerId)),
+            ("session_type", String(sessionType)),
+            ("build", "0"),
+            ("mobi_app", "web"),
+            ("csrf_token", creds.csrf),
+            ("csrf", creds.csrf),
+        ]
+        if ackSeqno > 0 {
+            pairs.insert(("ack_seqno", String(ackSeqno)), at: 2)
+        }
+        let body = pairs
+            .map { "\(BiliCrypto.rfc3986Encode($0.0))=\(BiliCrypto.rfc3986Encode($0.1))" }
+            .joined(separator: "&")
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(body.utf8),
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    /// 拉取私信全局与消息通知链接设置（/link_setting/v1/link_setting/get）
+    public func fetchLinkAndGlobalSettings() async throws -> (global: WhisperGlobalSettings, links: WhisperLinkSettings) {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.vc)/link_setting/v1/link_setting/get") else {
+            throw BiliAPIError.invalidURL
+        }
+        struct Payload: Decodable, Sendable {
+            let showUnfollowedMsg: Int?
+            let msgNotify: Int?
+            let setComment: Int?
+            let setAt: Int?
+            let setLike: Int?
+            let unfollowFold: Int?
+            let setSys: Int?
+
+            private enum CodingKeys: String, CodingKey {
+                case showUnfollowedMsg = "show_unfollowed_msg"
+                case msgNotify = "msg_notify"
+                case setComment = "set_comment"
+                case setAt = "set_at"
+                case setLike = "set_like"
+                case unfollowFold = "unfollow_fold"
+                case setSys = "set_sys"
+            }
+        }
+        let payload: Payload = try await client.request(
+            url: url,
+            method: .get,
+            queryItems: [
+                SignedQueryItem(name: "msg_notify", value: "1"),
+                SignedQueryItem(name: "show_unfollowed_msg", value: "1"),
+                SignedQueryItem(name: "build", value: "0"),
+                SignedQueryItem(name: "mobi_app", value: "web"),
+                SignedQueryItem(name: "csrf", value: creds.csrf),
+                SignedQueryItem(name: "csrf_token", value: creds.csrf),
+            ],
+            role: .main,
+            signing: .none
+        )
+        let global = WhisperGlobalSettings(
+            foldUnfollowed: (payload.showUnfollowedMsg ?? 1) == 1,
+            showPushNotification: (payload.msgNotify ?? 1) != 3,
+            interceptUnfollowed: (payload.unfollowFold ?? 0) == 1
+        )
+        let links = WhisperLinkSettings(
+            replyMeNotify: (payload.setComment ?? 0) == 0,
+            atMeNotify: (payload.setAt ?? 0) == 0,
+            likeMeNotify: (payload.setLike ?? 0) == 0,
+            systemNotify: (payload.setSys ?? 0) == 0
+        )
+        return (global, links)
+    }
+
+    /// 分享内容给好友（私信卡片 / 链接消息）
+    public func sendWhisperShareCard(
+        receiverId: Int64,
+        sessionType: Int = 1,
+        shareType: WhisperShareContentType,
+        aid: Int64 = 0,
+        bvid: String = "",
+        title: String,
+        cover: String = "",
+        author: String = "",
+        shareURL: String = "",
+        extraText: String = ""
+    ) async throws {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.vc)/web_im/v1/web_im/send_msg") else {
+            throw BiliAPIError.invalidURL
+        }
+
+        let msgType: String
+        let contentJSON: String
+        if shareType == .video && aid > 0 {
+            msgType = "7"
+            let cardObj: [String: Any] = [
+                "id": aid,
+                "title": title,
+                "headline": title,
+                "source": 5,
+                "thumb": cover,
+                "author": author,
+                "bvid": bvid,
+            ]
+            let data = try JSONSerialization.data(withJSONObject: cardObj)
+            contentJSON = String(data: data, encoding: .utf8) ?? "{}"
+        } else {
+            msgType = "1"
+            let prefix = "[\(shareType.displayLabel)] \(title)"
+            let bodyText = shareURL.isEmpty ? prefix : "\(prefix)\n\(shareURL)"
+            let data = try JSONEncoder().encode(["content": bodyText])
+            contentJSON = String(data: data, encoding: .utf8) ?? "{}"
+        }
+
+        let now = Int64(Date().timeIntervalSince1970)
         let pairs: [(String, String)] = [
-            ("show_unfollowed_msg", global.foldUnfollowed ? "1" : "0"),
-            ("msg_notify", global.showPushNotification ? "1" : "3"),
-            ("set_comment", links.replyMeNotify ? "0" : "1"),
-            ("set_at", links.atMeNotify ? "0" : "1"),
-            ("set_like", links.likeMeNotify ? "0" : "1"),
+            ("msg[sender_uid]", String(creds.mid)),
+            ("msg[receiver_id]", String(receiverId)),
+            ("msg[receiver_type]", String(sessionType)),
+            ("msg[msg_type]", msgType),
+            ("msg[msg_status]", "0"),
+            ("msg[content]", contentJSON),
+            ("msg[timestamp]", String(now)),
+            ("msg[dev_id]", UUID().uuidString.uppercased()),
+            ("build", "0"),
+            ("mobi_app", "web"),
             ("csrf", creds.csrf),
             ("csrf_token", creds.csrf),
         ]
@@ -332,6 +464,93 @@ public struct WhisperM26Service: Sendable {
         )
         guard envelope.code == 0 else {
             throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+
+        let trimmedExtra = extraText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedExtra.isEmpty {
+            let extraData = try JSONEncoder().encode(["content": trimmedExtra])
+            let extraJSON = String(data: extraData, encoding: .utf8) ?? "{}"
+            let extraPairs: [(String, String)] = [
+                ("msg[sender_uid]", String(creds.mid)),
+                ("msg[receiver_id]", String(receiverId)),
+                ("msg[receiver_type]", String(sessionType)),
+                ("msg[msg_type]", "1"),
+                ("msg[msg_status]", "0"),
+                ("msg[content]", extraJSON),
+                ("msg[timestamp]", String(Int64(Date().timeIntervalSince1970))),
+                ("msg[dev_id]", UUID().uuidString.uppercased()),
+                ("build", "0"),
+                ("mobi_app", "web"),
+                ("csrf", creds.csrf),
+                ("csrf_token", creds.csrf),
+            ]
+            let extraBody = extraPairs
+                .map { "\(BiliCrypto.rfc3986Encode($0.0))=\(BiliCrypto.rfc3986Encode($0.1))" }
+                .joined(separator: "&")
+            let _: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+                url: url,
+                method: .post,
+                headers: ["Content-Type": "application/x-www-form-urlencoded"],
+                body: Data(extraBody.utf8),
+                role: .main,
+                signing: .none
+            )
+        }
+    }
+
+    /// 更新私信与消息通知设置（/link_setting/v1/link_setting/set）
+    public func updateLinkAndGlobalSettings(
+        global: WhisperGlobalSettings,
+        links: WhisperLinkSettings
+    ) async throws {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        guard let url = URL(string: "\(BiliHost.vc)/link_setting/v1/link_setting/set") else {
+            throw BiliAPIError.invalidURL
+        }
+        let pairs: [(String, String)] = [
+            ("show_unfollowed_msg", global.foldUnfollowed ? "1" : "0"),
+            ("msg_notify", global.showPushNotification ? "1" : "3"),
+            ("unfollow_fold", global.interceptUnfollowed ? "1" : "0"),
+            ("set_comment", links.replyMeNotify ? "0" : "1"),
+            ("set_at", links.atMeNotify ? "0" : "1"),
+            ("set_like", links.likeMeNotify ? "0" : "1"),
+            ("set_sys", links.systemNotify ? "0" : "1"),
+            ("csrf", creds.csrf),
+            ("csrf_token", creds.csrf),
+        ]
+        let body = pairs
+            .map { "\(BiliCrypto.rfc3986Encode($0.0))=\(BiliCrypto.rfc3986Encode($0.1))" }
+            .joined(separator: "&")
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(body.utf8),
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+}
+
+public enum WhisperShareContentType: String, Sendable, Hashable {
+    case video
+    case pgc
+    case dynamic
+    case article
+    case live
+
+    public var displayLabel: String {
+        switch self {
+        case .video: return "视频"
+        case .pgc: return "番剧/影视"
+        case .dynamic: return "动态"
+        case .article: return "专栏"
+        case .live: return "直播"
         }
     }
 }

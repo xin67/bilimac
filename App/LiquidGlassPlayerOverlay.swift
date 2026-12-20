@@ -358,7 +358,7 @@ struct LiquidGlassPlayerOverlay: View {
     var body: some View {
         GeometryReader { stageGeo in
             ZStack {
-                // Click-to-select-danmaku / play-pause & double-click fullscreen layer
+                // Click-to-select-danmaku / play-pause, double-click fullscreen, & press-and-hold 2x speed layer
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {
@@ -372,6 +372,33 @@ struct LiquidGlassPlayerOverlay: View {
                     .onTapGesture(count: 1, coordinateSpace: .local) { location in
                         handleSingleTap(at: location, in: stageGeo.size)
                     }
+                    .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 24, perform: {
+                        viewModel.beginTemporarySpeedBoost()
+                    }, onPressingChanged: { pressing in
+                        if !pressing {
+                            viewModel.endTemporarySpeedBoost()
+                        }
+                    })
+
+                if viewModel.isTemporarySpeedBoostActive {
+                    VStack {
+                        HStack(spacing: 6) {
+                            Image(systemName: "forward.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("2.0x 倍速播放中")
+                                .biliFont(.controlLabel)
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .biliGlass(.clear, in: Capsule(), dimming: 0.28)
+                        .padding(.top, 18)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
 
                 // Full-frame non-intercepting AppKit mouse tracker (prevents SwiftUI hover flicker)
                 PlayerMouseTrackingView(
@@ -405,6 +432,14 @@ struct LiquidGlassPlayerOverlay: View {
                             }
                         },
                         toastCenter: viewModel.toastCenter,
+                        isInitiallyLiked: viewModel.likedDanmakuIDs.contains(selected.entry.id),
+                        onLikeChanged: { liked in
+                            if liked {
+                                viewModel.likedDanmakuIDs.insert(selected.entry.id)
+                            } else {
+                                viewModel.likedDanmakuIDs.remove(selected.entry.id)
+                            }
+                        },
                         onDismiss: {
                             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
                                 viewModel.selectedDanmaku = nil
@@ -690,7 +725,7 @@ struct LiquidGlassPlayerOverlay: View {
             }
         case .notes:
             overlayIconButton(icon: quickAction.symbolName, help: quickAction.title) {
-                viewModel.openVideoNotesInBrowser()
+                viewModel.isPresentingNotesSheet = true
             }
         case .offlineDownload:
             overlayIconButton(icon: quickAction.symbolName, help: quickAction.title) {
@@ -698,7 +733,7 @@ struct LiquidGlassPlayerOverlay: View {
             }
         case .saveCover:
             overlayIconButton(icon: quickAction.symbolName, help: quickAction.title) {
-                Task { await viewModel.saveCoverImage() }
+                viewModel.isPresentingCoverPreview = true
             }
         case .sleepTimer:
             Menu {
@@ -1002,19 +1037,31 @@ struct LiquidGlassPlayerOverlay: View {
                 .accessibilityLabel("选择清晰度")
                 .help("选择清晰度")
 
-                // Aspect Fill Toggle
-                Button {
-                    registerPointerActivity()
-                    viewModel.toggleVideoAspectFill()
+                // Aspect Mode Menu (PiliPlus-aligned 5 modes: contain/cover/fill/16:9/4:3)
+                Menu {
+                    ForEach(VideoAspectMode.allCases) { mode in
+                        Button {
+                            registerPointerActivity()
+                            viewModel.selectVideoAspectMode(mode)
+                        } label: {
+                            if mode == viewModel.videoAspectMode {
+                                Label(mode.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(mode.displayName)
+                            }
+                        }
+                    }
                 } label: {
-                    Image(systemName: viewModel.isVideoAspectFill ? "rectangle.arrowtriangle.2.inward" : "rectangle.arrowtriangle.2.outward")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(viewModel.isVideoAspectFill ? Color.accentColor : .white.opacity(0.9))
-                        .frame(width: 28, height: 26)
+                    Text(viewModel.videoAspectMode.shortLabel)
+                        .biliFont(.controlLabel)
+                        .foregroundStyle(viewModel.videoAspectMode == .contain ? .white.opacity(0.92) : Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(viewModel.isVideoAspectFill ? "恢复适应画面" : "画面铺满屏幕")
-                .help(viewModel.isVideoAspectFill ? "适应画面（显示完整画面）" : "铺满画面（裁切黑边）")
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("切换画面比例")
+                .help("画面比例：\(viewModel.videoAspectMode.displayName)")
 
                 // Fullscreen (click: native macOS fullscreen like PiliPlus; right-click: in-app window fullscreen)
                 Button {

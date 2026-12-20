@@ -568,17 +568,18 @@ final class PgcSeasonDetailViewModel {
 
     func playNextEpisode() async {
         guard let detail, let current = currentEpisode else { return }
-        let list: [PgcEpisode] = isPlayingFromSection && detail.sections.indices.contains(activeSectionIndex)
-            ? detail.sections[activeSectionIndex].episodes
-            : detail.episodes
-        guard let idx = list.firstIndex(where: { $0.epId == current.epId }),
-              idx + 1 < list.count else {
+        if let idx = detail.episodes.firstIndex(where: { $0.epId == current.epId }) {
+            guard idx + 1 < detail.episodes.count else { return }
+            await selectEpisode(detail.episodes[idx + 1], fromSectionIndex: nil)
             return
         }
-        await selectEpisode(
-            list[idx + 1],
-            fromSectionIndex: isPlayingFromSection ? activeSectionIndex : nil
-        )
+        for (secIdx, section) in detail.sections.enumerated() {
+            if let idx = section.episodes.firstIndex(where: { $0.epId == current.epId }) {
+                guard idx + 1 < section.episodes.count else { return }
+                await selectEpisode(section.episodes[idx + 1], fromSectionIndex: secIdx)
+                return
+            }
+        }
     }
 
     func toggleFollow() async {
@@ -648,7 +649,6 @@ struct PgcSeasonDetailView: View {
     @State private var activeInspectorTab: PgcInspectorTab = .playlist
     @State private var isInspectorPresented = true
     @State private var isSynopsisExpanded = false
-    @State private var isDanmakuComposerVisible = false
     @State private var isPresentingReviewsSheet = false
 
     private let onGoHome: (() -> Void)?
@@ -711,6 +711,7 @@ struct PgcSeasonDetailView: View {
                             onToggleInAppFullscreen: { fullscreenState.toggleFullscreen(for: viewModel.playerViewModel, inAppOnly: true) },
                             onGoHome: onGoHome
                         )
+                        .biliToastHost(center: viewModel.toastCenter)
                     }
                 }
                 .frame(
@@ -735,11 +736,18 @@ struct PgcSeasonDetailView: View {
                 ScrollView {
                     leftBelowPlayerContent
                         .padding(.horizontal, 8)
+                        .padding(.top, 4)
                         .padding(.bottom, 18)
                         .biliHideEnclosingScrollbars()
                 }
                 .scrollIndicators(.hidden)
-                .biliScrollEdgeEffect(.soft)
+                .biliScrollEdgeEffect(.soft, for: .all)
+                .biliSafeAreaBar(edge: .top, spacing: 0) {
+                    pgcDanmakuComposerBar
+                        .padding(.horizontal, 8)
+                        .padding(.top, 2)
+                        .padding(.bottom, 6)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -749,7 +757,6 @@ struct PgcSeasonDetailView: View {
             pgcInspectorContent
                 .inspectorColumnWidth(min: 320, ideal: 360, max: 420)
         }
-        .biliToastHost(center: viewModel.toastCenter)
         .navigationTitle(navigationTitleText)
         .focusedSceneValue(
             \.playbackCommandTarget,
@@ -874,6 +881,22 @@ struct PgcSeasonDetailView: View {
 
     // MARK: - Left Below-Player Content (PiliPlus PgcIntroPage + macOS 27 Semantic Cards)
 
+    private var pgcDanmakuComposerBar: some View {
+        @Bindable var playerVM = viewModel.playerViewModel
+        return DanmakuComposerBarView(
+            isDanmakuEnabled: $playerVM.isDanmakuEnabled,
+            draftText: $playerVM.danmakuDraftText,
+            sendMode: $playerVM.danmakuSendMode,
+            sendFontSize: $playerVM.danmakuSendFontSize,
+            sendColorRGB: $playerVM.danmakuSendColorRGB,
+            sendColorful: $playerVM.danmakuSendColorful,
+            isSending: playerVM.isSendingDanmaku,
+            onToggleDanmaku: { playerVM.toggleDanmaku() },
+            onOpenSettings: { playerVM.isPresentingDanmakuSettings = true },
+            onSend: { Task { await playerVM.sendCurrentDanmaku() } }
+        )
+    }
+
     private var leftBelowPlayerContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let error = viewModel.errorMessage, viewModel.detail == nil {
@@ -899,10 +922,6 @@ struct PgcSeasonDetailView: View {
 
             if let seasons = viewModel.detail?.seasons, seasons.count > 1 {
                 pgcSeasonsStrip(seasons: seasons)
-            }
-
-            if let sections = viewModel.detail?.sections, !sections.isEmpty {
-                pgcSectionsCard(sections: sections)
             }
         }
     }
@@ -1095,38 +1114,65 @@ struct PgcSeasonDetailView: View {
         }
     }
 
-    /// 6-button Liquid Glass action bar (点赞 / 投币 / 收藏 / 缓存 / 再看 / 分享)
+    /// 7-button Liquid Glass action bar (点赞 / 投币 / 收藏 / 三连 / 缓存 / 再看 / 分享)
+    /// Prefers per-episode stats when fetched, falling back to season stats.
     private var pgcActionBarCard: some View {
         let playerVM = viewModel.playerViewModel
-        let stat = viewModel.detail?.stat ?? PgcStat()
+        let seasonStat = viewModel.detail?.stat ?? PgcStat()
+        let epStat = playerVM.detail?.stat ?? VideoStat()
+        let likeCount = epStat.like > 0 ? epStat.like : seasonStat.likes
+        let coinCount = epStat.coin > 0 ? epStat.coin : seasonStat.coins
+        let favCount = epStat.favorite > 0 ? epStat.favorite : seasonStat.favorites
+        let shareCount = epStat.share > 0 ? epStat.share : seasonStat.share
+        let isTripled = playerVM.relation.liked && playerVM.relation.coinCount > 0 && playerVM.relation.favorited
 
         return BiliGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
                 pgcActionButton(
                     icon: playerVM.relation.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                    label: stat.likes > 0 ? BiliNumberFormatter.formatCount(stat.likes) : "点赞",
+                    label: likeCount > 0 ? BiliNumberFormatter.formatCount(likeCount) : "点赞",
                     isActive: playerVM.relation.liked,
-                    disabled: playerVM.isUpdatingInteraction
+                    disabled: playerVM.isUpdatingInteraction,
+                    animationTrigger: playerVM.tripleAnimationTrigger
                 ) {
                     Task { await playerVM.toggleLike() }
                 }
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.85).onEnded { _ in
+                        guard !playerVM.isUpdatingInteraction else { return }
+                        Task { await playerVM.performTriple() }
+                    }
+                )
+                .help("点击点赞，长按一键三连")
 
                 pgcActionButton(
                     icon: playerVM.relation.coinCount > 0 ? "bitcoinsign.circle.fill" : "bitcoinsign.circle",
-                    label: stat.coins > 0 ? BiliNumberFormatter.formatCount(stat.coins) : "投币",
+                    label: coinCount > 0 ? BiliNumberFormatter.formatCount(coinCount) : "投币",
                     isActive: playerVM.relation.coinCount > 0,
-                    disabled: playerVM.isUpdatingInteraction
+                    disabled: playerVM.isUpdatingInteraction,
+                    animationTrigger: playerVM.coinAnimationTrigger
                 ) {
                     playerVM.isPresentingCoinSheet = true
                 }
 
                 pgcActionButton(
                     icon: playerVM.relation.favorited ? "star.fill" : "star",
-                    label: stat.favorites > 0 ? BiliNumberFormatter.formatCount(stat.favorites) : "收藏",
+                    label: favCount > 0 ? BiliNumberFormatter.formatCount(favCount) : "收藏",
                     isActive: playerVM.relation.favorited,
-                    disabled: playerVM.isUpdatingInteraction
+                    disabled: playerVM.isUpdatingInteraction,
+                    animationTrigger: playerVM.tripleAnimationTrigger
                 ) {
                     playerVM.openFavSheet()
+                }
+
+                pgcActionButton(
+                    icon: "sparkles",
+                    label: "三连",
+                    isActive: isTripled,
+                    disabled: playerVM.isUpdatingInteraction,
+                    animationTrigger: playerVM.tripleAnimationTrigger
+                ) {
+                    Task { await playerVM.performTriple() }
                 }
 
                 pgcActionButton(
@@ -1148,7 +1194,7 @@ struct PgcSeasonDetailView: View {
 
                 pgcActionButton(
                     icon: "square.and.arrow.up",
-                    label: stat.share > 0 ? BiliNumberFormatter.formatCount(stat.share) : "分享",
+                    label: shareCount > 0 ? BiliNumberFormatter.formatCount(shareCount) : "分享",
                     isActive: false
                 ) {
                     playerVM.isPresentingShareSheet = true
@@ -1165,6 +1211,7 @@ struct PgcSeasonDetailView: View {
         label: String,
         isActive: Bool,
         disabled: Bool = false,
+        animationTrigger: Int = 0,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1172,6 +1219,7 @@ struct PgcSeasonDetailView: View {
                 Image(systemName: icon)
                     .font(.system(size: 15, weight: .medium))
                     .symbolEffect(.bounce, value: reduceMotion ? false : isActive)
+                    .symbolEffect(.bounce, value: reduceMotion ? 0 : animationTrigger)
                 Text(label)
                     .biliFont(.metric)
                     .contentTransition(.numericText())
@@ -1224,106 +1272,7 @@ struct PgcSeasonDetailView: View {
         .biliCardSurface(cornerRadius: BiliRadius.card)
     }
 
-    /// PiliPlus SectionPanel: horizontal section tabs (特别花絮 / 预告 / UP论道 ...) + horizontal 16:9 clip strip
-    private func pgcSectionsCard(sections: [PgcSection]) -> some View {
-        let clampedIndex = min(max(0, viewModel.activeSectionIndex), max(0, sections.count - 1))
-        let currentSection = sections[clampedIndex]
-
-        return VStack(alignment: .leading, spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 18) {
-                    ForEach(Array(sections.enumerated()), id: \.element.id) { idx, section in
-                        let isSelected = idx == clampedIndex
-                        Button {
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                                viewModel.activeSectionIndex = idx
-                            }
-                        } label: {
-                            VStack(spacing: 5) {
-                                Text(section.title)
-                                    .biliFont(.rowTitle)
-                                    .fontWeight(isSelected ? .semibold : .regular)
-                                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-
-                                Capsule()
-                                    .fill(isSelected ? Color.accentColor : Color.clear)
-                                    .frame(height: 2.5)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 2)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 10) {
-                    ForEach(currentSection.episodes) { ep in
-                        let isPlaying = viewModel.currentEpisode?.epId == ep.epId
-                        Button {
-                            Task {
-                                await viewModel.selectEpisode(ep, fromSectionIndex: clampedIndex)
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ZStack {
-                                    BiliCachedImage(urlString: ep.cover)
-                                    .frame(width: 156, height: 88)
-                                    .biliConcentricClip(fallbackRadius: BiliRadius.cardInner)
-
-                                    if !ep.badge.isEmpty {
-                                        VStack {
-                                            HStack {
-                                                Spacer()
-                                                pgcEpisodeBadge(ep.badge)
-                                            }
-                                            Spacer()
-                                        }
-                                        .padding(5)
-                                    }
-
-                                    if ep.durationSeconds > 0 {
-                                        VStack {
-                                            Spacer()
-                                            HStack {
-                                                Spacer()
-                                                Text(BiliDurationParser.format(ep.durationSeconds))
-                                                    .biliFont(.badge)
-                                                    .foregroundStyle(.white)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 2)
-                                                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                            }
-                                        }
-                                        .padding(5)
-                                    }
-                                }
-                                .overlay {
-                                    if isPlaying {
-                                        RoundedRectangle(cornerRadius: BiliRadius.cardInner, style: .continuous)
-                                            .strokeBorder(Color.accentColor, lineWidth: 2)
-                                    }
-                                }
-
-                                Text(ep.displayTitle)
-                                    .biliFont(.controlLabel)
-                                    .fontWeight(isPlaying ? .semibold : .regular)
-                                    .foregroundStyle(isPlaying ? Color.accentColor : Color.primary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                    .frame(width: 156, alignment: .topLeading)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .biliCardSurface(cornerRadius: BiliRadius.card)
-    }
-
-    // MARK: - Right Native macOS Liquid Glass Inspector (评论 N | 播放列表 + 发弹幕 + 弹幕开关)
+    // MARK: - Right Native macOS Liquid Glass Inspector (评论 N | 播放列表)
 
     private var pgcInspectorContent: some View {
         let playerVM = viewModel.playerViewModel
@@ -1331,211 +1280,53 @@ struct PgcSeasonDetailView: View {
         let replyCount = viewModel.detail?.stat.reply ?? 0
         let replyBadge = replyCount > 0 ? BiliNumberFormatter.formatCount(replyCount) : nil
 
-        return VStack(spacing: 0) {
-            // Native macOS Liquid Glass inspector header
-            HStack(spacing: 8) {
-                BiliFilterChipBar(
-                    options: [
-                        BiliTabOption(id: PgcInspectorTab.comments, title: "评论", badge: replyBadge),
-                        BiliTabOption(id: PgcInspectorTab.playlist, title: "播放列表"),
-                    ],
-                    selection: $activeInspectorTab,
-                    fullWidth: true,
-                    useGlass: true
-                )
-
-                BiliGlassGroup(spacing: 6) {
-                    HStack(spacing: 6) {
-                        Button {
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                                isDanmakuComposerVisible.toggle()
-                            }
-                        } label: {
-                            Text("发弹幕")
-                                .biliFont(.controlLabel)
-                                .foregroundStyle(isDanmakuComposerVisible ? Color.accentColor : Color.primary.opacity(0.82))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+        return Group {
+            switch activeInspectorTab {
+            case .comments:
+                if activeAid > 0 {
+                    CommentsPanelView(
+                        oid: activeAid,
+                        viewModel: playerVM.commentsViewModel,
+                        currentUserMid: playerVM.currentUserMid,
+                        toastCenter: viewModel.toastCenter,
+                        isCompactSidebar: true,
+                        onSeekTimestamp: { seconds in
+                            Task { await playerVM.seek(to: seconds) }
                         }
-                        .biliGlassButton(prominent: false)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
-                        .help("发送弹幕")
-
-                        Button {
-                            playerVM.toggleDanmaku()
-                        } label: {
-                            Image(systemName: playerVM.isDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(playerVM.isDanmakuEnabled ? Color.accentColor : Color.secondary)
-                                .symbolEffect(.bounce, value: reduceMotion ? false : playerVM.isDanmakuEnabled)
-                        }
-                        .biliGlassButton(prominent: false)
-                        .buttonBorderShape(.circle)
-                        .controlSize(.small)
-                        .help(playerVM.isDanmakuEnabled ? "关闭弹幕" : "开启弹幕")
-                    }
+                    )
+                    .id(activeAid)
+                } else {
+                    ContentUnavailableView("正在加载当前剧集评论…", systemImage: "text.bubble")
                 }
+            case .playlist:
+                pgcPlaylistPanel
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .biliSafeAreaBar(edge: .top, spacing: 0) {
+            BiliFilterChipBar(
+                options: [
+                    BiliTabOption(id: PgcInspectorTab.comments, title: "评论", badge: replyBadge),
+                    BiliTabOption(id: PgcInspectorTab.playlist, title: "播放列表"),
+                ],
+                selection: $activeInspectorTab,
+                fullWidth: true,
+                useGlass: true
+            )
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-
-            if isDanmakuComposerVisible {
-                HStack(spacing: 6) {
-                    TextField(
-                        "发一条友善的弹幕…",
-                        text: Binding(
-                            get: { playerVM.danmakuDraftText },
-                            set: { playerVM.danmakuDraftText = $0 }
-                        )
-                    )
-                    .textFieldStyle(.plain)
-                    .biliFont(.body)
-                    .onSubmit {
-                        Task { await playerVM.sendCurrentDanmaku() }
-                    }
-
-                    Button {
-                        Task { await playerVM.sendCurrentDanmaku() }
-                    } label: {
-                        if playerVM.isSendingDanmaku {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Text("发送")
-                                .biliFont(.controlLabel)
-                        }
-                    }
-                    .biliGlassButton(prominent: true)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                    .disabled(
-                        playerVM.danmakuDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || playerVM.isSendingDanmaku
-                    )
-                }
-                .padding(.leading, 12)
-                .padding(.trailing, 5)
-                .padding(.vertical, 5)
-                .biliGlass(.regular, in: Capsule())
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
-            Divider().opacity(0.35)
-
-            Group {
-                switch activeInspectorTab {
-                case .comments:
-                    if activeAid > 0 {
-                        CommentsPanelView(
-                            oid: activeAid,
-                            viewModel: playerVM.commentsViewModel,
-                            currentUserMid: playerVM.currentUserMid,
-                            toastCenter: viewModel.toastCenter,
-                            isCompactSidebar: true
-                        )
-                        .id(activeAid)
-                    } else {
-                        ContentUnavailableView("正在加载当前剧集评论…", systemImage: "text.bubble")
-                    }
-                case .playlist:
-                    pgcPlaylistPanel
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
         }
     }
 
     private var pgcPlaylistPanel: some View {
         let episodes = viewModel.activePlaylistEpisodes
+        let mainEpisodes = viewModel.detail?.episodes ?? []
+        let sections = viewModel.detail?.sections ?? []
+        let showSourceSwitcher = (!mainEpisodes.isEmpty && !sections.isEmpty) || sections.count > 1
+
         return ScrollViewReader { proxy in
-            VStack(spacing: 0) {
-                // Liquid Glass playlist utility bar: top / bottom / locate-current + reverse order
-                BiliGlassGroup(spacing: 8) {
-                    HStack(spacing: 8) {
-                        HStack(spacing: 2) {
-                            Button {
-                                if let firstId = episodes.first?.epId {
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                        proxy.scrollTo(firstId, anchor: .top)
-                                    }
-                                }
-                            } label: {
-                                Image(systemName: "arrow.up.to.line")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .frame(width: 26, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .help("回到顶部")
-
-                            Button {
-                                if let lastId = episodes.last?.epId {
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                        proxy.scrollTo(lastId, anchor: .bottom)
-                                    }
-                                }
-                            } label: {
-                                Image(systemName: "arrow.down.to.line")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .frame(width: 26, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .help("滚到底部")
-
-                            Button {
-                                if let activeId = viewModel.currentEpisode?.epId {
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                        proxy.scrollTo(activeId, anchor: .center)
-                                    }
-                                }
-                            } label: {
-                                Image(systemName: "scope")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .frame(width: 26, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .help("定位到当前播放集")
-                        }
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 2)
-                        .biliGlass(.regular, in: Capsule(), interactive: true)
-
-                        Spacer()
-
-                        Button {
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                                viewModel.isReverseOrder.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.up.arrow.down")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(viewModel.isReverseOrder ? "倒序" : "正序")
-                                    .biliFont(.meta)
-                            }
-                            .foregroundStyle(viewModel.isReverseOrder ? Color.accentColor : Color.primary.opacity(0.8))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .biliGlass(
-                                .regular,
-                                in: Capsule(),
-                                interactive: true,
-                                tint: viewModel.isReverseOrder ? Color.accentColor.opacity(0.32) : nil
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .help(viewModel.isReverseOrder ? "切换为正序" : "切换为倒序")
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-
-                Divider().opacity(0.3)
-
+            Group {
                 if viewModel.isLoading && episodes.isEmpty {
                     VStack(spacing: BiliSpacing.sm) {
                         ProgressView()
@@ -1558,20 +1349,196 @@ struct PgcSeasonDetailView: View {
                         .biliHideEnclosingScrollbars()
                     }
                     .scrollIndicators(.hidden)
-                    .biliScrollEdgeEffect(.soft)
+                    .biliScrollEdgeEffect(.soft, for: .all)
                     .onAppear {
-                        if let activeId = viewModel.currentEpisode?.epId {
+                        if let firstId = episodes.first?.epId {
                             DispatchQueue.main.async {
-                                proxy.scrollTo(activeId, anchor: .center)
+                                proxy.scrollTo(firstId, anchor: .top)
                             }
                         }
                     }
-                    .onChange(of: viewModel.currentEpisode?.epId) { _, newId in
-                        guard let newId else { return }
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                            proxy.scrollTo(newId, anchor: .center)
+                    .onChange(of: viewModel.isReverseOrder) { _, _ in
+                        if let firstId = viewModel.activePlaylistEpisodes.first?.epId {
+                            DispatchQueue.main.async {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                    proxy.scrollTo(firstId, anchor: .top)
+                                }
+                            }
                         }
                     }
+                    .onChange(of: viewModel.isPlayingFromSection) { _, _ in
+                        if let firstId = viewModel.activePlaylistEpisodes.first?.epId {
+                            DispatchQueue.main.async {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                    proxy.scrollTo(firstId, anchor: .top)
+                                }
+                            }
+                        }
+                    }
+                    .onChange(of: viewModel.activeSectionIndex) { _, _ in
+                        if let firstId = viewModel.activePlaylistEpisodes.first?.epId {
+                            DispatchQueue.main.async {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                    proxy.scrollTo(firstId, anchor: .top)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .biliSafeAreaBar(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if showSourceSwitcher {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            BiliGlassGroup(spacing: 6) {
+                                HStack(spacing: 6) {
+                                    if !mainEpisodes.isEmpty {
+                                        let isMainSelected = !viewModel.isPlayingFromSection
+                                        Button {
+                                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                                viewModel.isPlayingFromSection = false
+                                            }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Text("正片")
+                                                    .biliFont(.meta)
+                                                    .fontWeight(isMainSelected ? .semibold : .regular)
+                                                    .lineLimit(1)
+                                                Text("\(mainEpisodes.count)")
+                                                    .biliFont(.badge)
+                                                    .foregroundStyle(isMainSelected ? Color.accentColor.opacity(0.85) : Color.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .foregroundStyle(isMainSelected ? Color.accentColor : Color.primary.opacity(0.82))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4.5)
+                                            .biliGlass(
+                                                .regular,
+                                                in: Capsule(),
+                                                interactive: true,
+                                                tint: isMainSelected ? Color.accentColor.opacity(0.32) : nil
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+
+                                    ForEach(Array(sections.enumerated()), id: \.element.id) { idx, section in
+                                        let isSelected = (viewModel.isPlayingFromSection || mainEpisodes.isEmpty) && viewModel.activeSectionIndex == idx
+                                        Button {
+                                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                                viewModel.activeSectionIndex = idx
+                                                viewModel.isPlayingFromSection = true
+                                            }
+                                        } label: {
+                                            Text(section.title)
+                                                .biliFont(.meta)
+                                                .fontWeight(isSelected ? .semibold : .regular)
+                                                .lineLimit(1)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.82))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 4.5)
+                                                .biliGlass(
+                                                    .regular,
+                                                    in: Capsule(),
+                                                    interactive: true,
+                                                    tint: isSelected ? Color.accentColor.opacity(0.32) : nil
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                        }
+                    }
+
+                    // Liquid Glass playlist utility bar: top / bottom / locate-current + sort order
+                    BiliGlassGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 2) {
+                                Button {
+                                    if let firstId = episodes.first?.epId {
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                            proxy.scrollTo(firstId, anchor: .top)
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: "arrow.up.to.line")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .frame(width: 26, height: 24)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .help("回到顶部")
+
+                                Button {
+                                    if let lastId = episodes.last?.epId {
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                            proxy.scrollTo(lastId, anchor: .bottom)
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: "arrow.down.to.line")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .frame(width: 26, height: 24)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .help("滚到底部")
+
+                                Button {
+                                    if let activeId = viewModel.currentEpisode?.epId {
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                            proxy.scrollTo(activeId, anchor: .center)
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: "scope")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .frame(width: 26, height: 24)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .help("定位到当前播放集")
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .biliGlass(.regular, in: Capsule(), interactive: true)
+
+                            Spacer()
+
+                            Button {
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                    viewModel.isReverseOrder.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: viewModel.isReverseOrder ? "arrow.up" : "arrow.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(viewModel.isReverseOrder ? "倒序" : "正序")
+                                        .biliFont(.meta)
+                                }
+                                .foregroundStyle(viewModel.isReverseOrder ? Color.accentColor : Color.primary.opacity(0.8))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .biliGlass(
+                                    .regular,
+                                    in: Capsule(),
+                                    interactive: true,
+                                    tint: viewModel.isReverseOrder ? Color.accentColor.opacity(0.32) : nil
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help(viewModel.isReverseOrder ? "当前倒序（最新在前），点击切换为正序" : "当前正序（第1集在前），点击切换为倒序")
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 4)
+                    .padding(.bottom, 6)
                 }
             }
         }

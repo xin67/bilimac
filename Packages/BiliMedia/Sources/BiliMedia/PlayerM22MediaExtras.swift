@@ -215,7 +215,7 @@ public struct MpvTuningOptions: Sendable, Equatable {
     public init(
         loudnormFilter: String? = nil,
         maxVolumePercent: Int = 100,
-        demuxerMaxBytesMB: Int = 32,
+        demuxerMaxBytesMB: Int = 128,
         cacheSeconds: Int = 60,
         videoSync: String = "audio",
         autosync: Int = 30,
@@ -231,10 +231,14 @@ public struct MpvTuningOptions: Sendable, Equatable {
     }
 
     public func toMpvOptions() -> [(String, String)] {
+        let backBytesMB = max(16, min(64, demuxerMaxBytesMB / 4))
+        let hysteresisSecs = max(5, min(30, Int((Double(cacheSeconds) / 1.5).rounded())))
         var opts: [(String, String)] = [
             ("volume-max", String(maxVolumePercent)),
             ("demuxer-max-bytes", "\(demuxerMaxBytesMB)MiB"),
+            ("demuxer-max-back-bytes", "\(backBytesMB)MiB"),
             ("cache-secs", String(cacheSeconds)),
+            ("demuxer-hysteresis-secs", String(hysteresisSecs)),
             ("video-sync", videoSync),
             ("autosync", String(autosync)),
             ("hwdec", hwdec),

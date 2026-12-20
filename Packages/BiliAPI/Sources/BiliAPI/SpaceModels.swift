@@ -102,6 +102,7 @@ public enum SpaceRelationAction: Int, Sendable, Hashable {
     case unfollow = 2
     case block = 5
     case unblock = 6
+    case removeFollower = 7
 }
 
 public struct FollowTagItem: Identifiable, Hashable, Sendable {

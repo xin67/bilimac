@@ -146,6 +146,35 @@ public extension LibraryService {
         }
     }
 
+    func subscribeSeason(seasonId: Int64, subscribe: Bool) async throws {
+        guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
+            throw BiliAPIError.unauthenticated
+        }
+        let endpoint = subscribe
+            ? "\(BiliHost.api)/x/v3/fav/season/fav"
+            : "\(BiliHost.api)/x/v3/fav/season/unfav"
+        guard let url = URL(string: endpoint) else { throw BiliAPIError.invalidURL }
+        let fields: [(String, String)] = [
+            ("platform", "web"),
+            ("season_id", String(seasonId)),
+            ("csrf", creds.csrf),
+        ]
+        let body = fields
+            .map { "\(BiliCrypto.rfc3986Encode($0.0))=\(BiliCrypto.rfc3986Encode($0.1))" }
+            .joined(separator: "&")
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: Data(body.utf8),
+            role: .main,
+            signing: .none
+        )
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
     func cancelSubscription(id: Int64, type: Int) async throws {
         guard let creds = try await client.router.credentials(for: .main), creds.isLoggedIn, !creds.csrf.isEmpty else {
             throw BiliAPIError.unauthenticated

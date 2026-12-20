@@ -112,6 +112,7 @@ public struct WhisperMessage: Identifiable, Hashable, Sendable {
     public var id: Int64 { msgKey }
 
     public let msgKey: Int64
+    public let msgSeqno: Int64
     public let senderUid: Int64
     public let receiverId: Int64
     public let msgType: Int
@@ -120,6 +121,7 @@ public struct WhisperMessage: Identifiable, Hashable, Sendable {
 
     public init(
         msgKey: Int64,
+        msgSeqno: Int64 = 0,
         senderUid: Int64,
         receiverId: Int64,
         msgType: Int = 1,
@@ -127,6 +129,7 @@ public struct WhisperMessage: Identifiable, Hashable, Sendable {
         timestamp: Int64
     ) {
         self.msgKey = msgKey
+        self.msgSeqno = msgSeqno
         self.senderUid = senderUid
         self.receiverId = receiverId
         self.msgType = msgType

@@ -113,8 +113,8 @@ struct SettingsView: View {
         SearchEntry(id: "privacy", title: "黑名单管理（已拉黑 UP 主）", keywords: "黑名单 拉黑 屏蔽 up主 隐私", category: .privacy),
         SearchEntry(id: "recommend", title: "推荐流过滤（点赞率、最短时长、标题关键词）", keywords: "推荐 过滤 点赞 时长 标题 关键词 首页", category: .recommend),
         SearchEntry(id: "engine", title: "播放内核（AVPlayer / libmpv）、硬解与免登录 1080P", keywords: "内核 mpv avplayer 硬解 1080p", category: .audioVideo),
-        SearchEntry(id: "cdn", title: "CDN 设置、画质、音质与解码格式（AVC / HEVC / AV1）", keywords: "cdn 画质 4k 编码 音质 avc hevc av1", category: .audioVideo),
-        SearchEntry(id: "player", title: "视频环境光晕、高能进度条、倍速、超分辨率与字幕样式", keywords: "光晕 环境光 氛围 高能 进度条 倍速 超分 字幕 续播 心跳 播放", category: .player),
+        SearchEntry(id: "cdn", title: "CDN 设置、画质、音质、高帧率与解码格式（AVC / HEVC / AV1）", keywords: "cdn 画质 4k 编码 音质 avc hevc av1 高帧率 60fps 帧率", category: .audioVideo),
+        SearchEntry(id: "player", title: "视频环境光晕、高能进度条、倍速、自动全屏、触觉反馈与字幕样式", keywords: "光晕 环境光 氛围 高能 进度条 倍速 超分 字幕 续播 心跳 播放 自动全屏 全屏 触觉 震动 haptic", category: .player),
         SearchEntry(id: "danmaku", title: "弹幕透明度、字号、速度、区域与屏蔽词", keywords: "弹幕 透明 字体 速度 区域 屏蔽 彩色 合并", category: .danmaku),
         SearchEntry(id: "comment", title: "评论默认排序、屏蔽带货评论与动态", keywords: "评论 动态 带货 排序 过滤", category: .commentDynamic),
         SearchEntry(id: "sponsor", title: "空降助手（SponsorBlock）服务与跳过分类", keywords: "空降 广告 跳过 sponsorblock", category: .sponsorBlock),
@@ -685,6 +685,8 @@ struct SettingsView: View {
                         Text(audio.displayName).tag(audio)
                     }
                 }
+
+                Toggle("同画质优先选择高帧率视频流（60fps）", isOn: $settings.preferHighFrameRate)
             }
 
             Section("CDN 线路与网络进阶") {
@@ -845,7 +847,10 @@ struct SettingsView: View {
                     }
                 }
 
+                Toggle("仅对番剧/影视自动跳过片头/片尾", isOn: $settings.skipIntroOutroOnlyForBangumi)
+
                 Toggle("打开视频详情页自动开始播放", isOn: $settings.autoPlayOnOpen)
+                Toggle("打开视频开始播放时自动进入全屏", isOn: $settings.autoEnterFullscreen)
                 Toggle("自动从上次观看进度续播", isOn: $settings.autoResumePlayback)
                 Toggle("窗口最小化时自动暂停播放", isOn: $settings.pauseOnMinimize)
                 Toggle("视频播放结束且无后续连播时自动退出全屏", isOn: $settings.autoExitFullscreen)
@@ -853,6 +858,7 @@ struct SettingsView: View {
             }
 
             Section("进度条与界面增强") {
+                Toggle("启用触控板触觉反馈（点赞 / 投币 / 三连 / 下拉刷新）", isOn: $settings.enableHapticFeedback)
                 Toggle("开启视频周围环境光晕（随画面实时变色）", isOn: $settings.enableVideoAmbientGlow)
                 Toggle("显示高能进度条（PBP 曲线）", isOn: $settings.showHighEnergyCurve)
                 Toggle("进度条悬停显示缩略图预览", isOn: $settings.showSeekPreviewThumbnail)
@@ -906,6 +912,9 @@ struct SettingsView: View {
                     "\(Int($0 * 100))%"
                 }
                 BiliSliderRow(title: "字体缩放", value: $settings.danmakuFontScale, range: 0.7...1.5, step: 0.05) {
+                    "\(Int($0 * 100))%"
+                }
+                BiliSliderRow(title: "全屏字体缩放", value: $settings.danmakuFullscreenFontScale, range: 0.7...2.0, step: 0.05) {
                     "\(Int($0 * 100))%"
                 }
                 BiliSliderRow(title: "滚动速度", value: $settings.danmakuSpeed, range: 0.6...1.6, step: 0.1) {

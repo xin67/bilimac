@@ -67,8 +67,6 @@ public final class DanmakuOverlayController {
             self.lastSyncedTime = clampedTime
             self.lastSyncedChangeDate = now
         } else {
-            // Player clock has not advanced since the last sync (e.g. still loading or buffering).
-            // Freeze interpolation instead of resetting anchorTime backwards every tick.
             if now.timeIntervalSince(lastSyncedChangeDate) > 0.35 || clampedTime <= 0.005 {
                 self.isPlaying = false
                 self.anchorTime = clampedTime
@@ -99,22 +97,23 @@ public final class DanmakuOverlayController {
     }
 
     /// Hit-tests currently visible danmaku at `point` (in the overlay's local coordinate space).
-    /// Returns the topmost matching `DanmakuHitResult` if any active danmaku bounds contain the tap.
     public func hitTest(at point: CGPoint, in viewportSize: CGSize) -> DanmakuHitResult? {
         let items = lastRenderedItems
         guard !items.isEmpty else { return nil }
         let width = Double(viewportSize.width > 0 ? viewportSize.width : lastViewportSize.width)
+        let height = Double(viewportSize.height > 0 ? viewportSize.height : lastViewportSize.height)
         guard width > 0 else { return nil }
 
         let currentTime = interpolatedTime(at: Date())
         for item in items.reversed() {
             guard !item.isExpired(at: currentTime) else { continue }
             let x = item.xPosition(at: currentTime, viewportWidth: width)
-            let y = item.yPosition
+            let y = item.resolvedYPosition(at: currentTime, viewportHeight: max(1, height))
+            let badgeExtra = item.repeatCount > 1 ? 30.0 : 0.0
             let rect = CGRect(
                 x: x,
                 y: y,
-                width: item.estimatedWidth,
+                width: item.estimatedWidth + badgeExtra,
                 height: max(24.0, item.fontSize * 1.35)
             )
             if rect.insetBy(dx: -8, dy: -6).contains(point) {
@@ -133,10 +132,16 @@ public final class DanmakuOverlayController {
     fileprivate func step(
         at date: Date,
         viewportSize: CGSize,
-        config: DanmakuRenderConfig
+        config: DanmakuRenderConfig,
+        pausedDanmakuID: Int64?
     ) -> (time: Double, items: [ActiveDanmaku]) {
         let time = interpolatedTime(at: date)
-        let items = scheduler.advance(to: time, viewportSize: viewportSize, config: config)
+        let items = scheduler.advance(
+            to: time,
+            viewportSize: viewportSize,
+            config: config,
+            pausedDanmakuID: pausedDanmakuID
+        )
         lastViewportSize = viewportSize
         lastRenderedItems = items
         return (time, items)
@@ -172,39 +177,76 @@ public struct DanmakuOverlayView: View {
             Canvas { context, size in
                 guard config.isEnabled, size.width > 0, size.height > 0 else { return }
 
-                let snapshot = controller.step(at: timeline.date, viewportSize: size, config: config)
+                let snapshot = controller.step(
+                    at: timeline.date,
+                    viewportSize: size,
+                    config: config,
+                    pausedDanmakuID: selectedDanmakuID
+                )
                 guard !snapshot.items.isEmpty else { return }
 
-                context.opacity = config.opacity
-
                 let viewportWidth = Double(size.width)
+                let viewportHeight = Double(size.height)
                 let shadowColor = Color.black.opacity(0.75)
+
                 for item in snapshot.items {
                     let x = item.xPosition(at: snapshot.time, viewportWidth: viewportWidth)
-                    let y = item.yPosition
+                    let y = item.resolvedYPosition(at: snapshot.time, viewportHeight: viewportHeight)
+                    let alpha = item.resolvedAlpha(at: snapshot.time)
                     let font = Font.system(size: item.fontSize, weight: .semibold)
+                    let displayText = item.repeatCount > 1
+                        ? "\(item.entry.text) ×\(item.repeatCount)"
+                        : item.entry.text
+                    let extraWidth = item.repeatCount > 1 ? 30.0 : 0.0
 
-                    if let selectedID = selectedDanmakuID, item.entry.id == selectedID {
-                        let pillRect = CGRect(
-                            x: x - 6,
-                            y: y - 3,
-                            width: item.estimatedWidth + 12,
-                            height: max(24.0, item.fontSize * 1.35) + 4
-                        )
-                        let pillPath = Path(roundedRect: pillRect, cornerRadius: 8)
-                        context.fill(pillPath, with: .color(Color.accentColor.opacity(0.28)))
-                        context.stroke(pillPath, with: .color(Color.accentColor.opacity(0.95)), lineWidth: 1.4)
+                    context.drawLayer { layerCtx in
+                        layerCtx.opacity = config.opacity * alpha
+
+                        if let spec = item.entry.advancedSpec, abs(spec.rotationZ) > 0.01 {
+                            layerCtx.translateBy(x: x, y: y)
+                            layerCtx.rotate(by: .degrees(spec.rotationZ))
+                            layerCtx.translateBy(x: -x, y: -y)
+                        }
+
+                        if let selectedID = selectedDanmakuID, item.entry.id == selectedID {
+                            let pillRect = CGRect(
+                                x: x - 6,
+                                y: y - 3,
+                                width: item.estimatedWidth + extraWidth + 12,
+                                height: max(24.0, item.fontSize * 1.35) + 4
+                            )
+                            let pillPath = Path(roundedRect: pillRect, cornerRadius: 8)
+                            layerCtx.fill(pillPath, with: .color(Color.accentColor.opacity(0.28)))
+                            layerCtx.stroke(pillPath, with: .color(Color.accentColor.opacity(0.95)), lineWidth: 1.4)
+                        }
+
+                        let shadowText = Text(displayText)
+                            .font(font)
+                            .foregroundColor(shadowColor)
+                        layerCtx.draw(layerCtx.resolve(shadowText), at: CGPoint(x: x + 1, y: y + 1), anchor: .topLeading)
+
+                        if item.entry.isColorful {
+                            let mainText = Text(displayText)
+                                .font(font)
+                                .foregroundStyle(
+                                    LinearGradient(
+                                        colors: [
+                                            Color(red: 1.0, green: 0.42, blue: 0.65),
+                                            Color(red: 1.0, green: 0.78, blue: 0.32),
+                                            Color(red: 0.40, green: 0.80, blue: 1.0),
+                                        ],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                            layerCtx.draw(layerCtx.resolve(mainText), at: CGPoint(x: x, y: y), anchor: .topLeading)
+                        } else {
+                            let mainText = Text(displayText)
+                                .font(font)
+                                .foregroundColor(Self.color(fromRGB: item.entry.colorRGB))
+                            layerCtx.draw(layerCtx.resolve(mainText), at: CGPoint(x: x, y: y), anchor: .topLeading)
+                        }
                     }
-
-                    let shadowText = Text(item.entry.text)
-                        .font(font)
-                        .foregroundColor(shadowColor)
-                    context.draw(context.resolve(shadowText), at: CGPoint(x: x + 1, y: y + 1), anchor: .topLeading)
-
-                    let mainText = Text(item.entry.text)
-                        .font(font)
-                        .foregroundColor(Self.color(fromRGB: item.entry.colorRGB))
-                    context.draw(context.resolve(mainText), at: CGPoint(x: x, y: y), anchor: .topLeading)
                 }
             }
         }

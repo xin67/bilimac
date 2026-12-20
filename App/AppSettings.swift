@@ -1,7 +1,20 @@
+import AppKit
 import Foundation
 import Observation
 import BiliAPI
 import BiliMedia
+
+@MainActor
+enum BiliHaptics {
+    static func perform(
+        _ pattern: NSHapticFeedbackManager.FeedbackPattern = .generic,
+        enabled: Bool? = nil
+    ) {
+        let shouldPerform = enabled ?? (UserDefaults.standard.object(forKey: "bilimac.pref.enableHapticFeedback") as? Bool ?? true)
+        guard shouldPerform else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
+    }
+}
 
 enum AppAppearanceMode: String, CaseIterable, Identifiable, Sendable {
     case system
@@ -37,18 +50,45 @@ enum UnreadBadgeMode: String, CaseIterable, Identifiable, Sendable {
 
 enum VideoCDNPreference: String, CaseIterable, Identifiable, Sendable {
     case auto
-    case primary
     case backupFirst
+    case mirrorCos
+    case mirrorAli
+    case mirrorHw
+    case mirrorAkamai
+    case mirrorAliOv
+    case mirrorCosOv
+    case primary
     case backupLast
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .auto: return "自动选择"
-        case .primary: return "主用 URL"
-        case .backupFirst: return "备用 URL（优先）"
-        case .backupLast: return "备用 URL（末位）"
+        case .auto: return "智能优选（自动跳过 PCDN/MCDN）"
+        case .backupFirst: return "备用线路优先"
+        case .mirrorCos: return "腾讯云镜像 (cos)"
+        case .mirrorAli: return "阿里云镜像 (ali)"
+        case .mirrorHw: return "华为云镜像 (hw)"
+        case .mirrorAkamai: return "Akamai 海外镜像"
+        case .mirrorAliOv: return "阿里云海外 (aliov)"
+        case .mirrorCosOv: return "腾讯云海外 (cosov)"
+        case .primary: return "主用 URL（原始顺序）"
+        case .backupLast: return "备用 URL（末位优先）"
+        }
+    }
+
+    var cdnStrategy: BiliCDNStrategy {
+        switch self {
+        case .auto: return .auto
+        case .primary: return .primary
+        case .backupFirst: return .backupFirst
+        case .backupLast: return .backupLast
+        case .mirrorAli: return .mirrorAli
+        case .mirrorCos: return .mirrorCos
+        case .mirrorHw: return .mirrorHw
+        case .mirrorAkamai: return .mirrorAkamai
+        case .mirrorAliOv: return .mirrorAliOv
+        case .mirrorCosOv: return .mirrorCosOv
         }
     }
 }
@@ -188,6 +228,7 @@ final class AppSettings {
         static let defaultQuality = "bilimac.pref.defaultQuality"
         static let preferredCodec = "bilimac.pref.preferredCodec"
         static let preferredAudioQuality = "bilimac.pref.preferredAudioQuality"
+        static let preferHighFrameRate = "bilimac.pref.preferHighFrameRate"
         static let glslShaderDirectoryPath = "bilimac.pref.glslShaderDirectoryPath"
         static let mpvAudioDevice = "bilimac.pref.mpvAudioDevice"
 
@@ -197,7 +238,10 @@ final class AppSettings {
         static let playRepeatMode = "bilimac.pref.playRepeatMode"
         static let skipIntroSeconds = "bilimac.pref.skipIntroSeconds"
         static let skipOutroSeconds = "bilimac.pref.skipOutroSeconds"
+        static let skipIntroOutroOnlyForBangumi = "bilimac.pref.skipIntroOutroOnlyForBangumi"
         static let autoPlayOnOpen = "bilimac.pref.autoPlayOnOpen"
+        static let autoEnterFullscreen = "bilimac.pref.autoEnterFullscreen"
+        static let enableHapticFeedback = "bilimac.pref.enableHapticFeedback"
         static let showHighEnergyCurve = "bilimac.pref.showHighEnergyCurve"
         static let showSeekPreviewThumbnail = "bilimac.pref.showSeekPreviewThumbnail"
         static let defaultExpandDescription = "bilimac.pref.defaultExpandDescription"
@@ -219,6 +263,7 @@ final class AppSettings {
         static let danmakuEnabled = "bilimac.pref.danmakuEnabled"
         static let danmakuOpacity = "bilimac.pref.danmakuOpacity"
         static let danmakuFontScale = "bilimac.pref.danmakuFontScale"
+        static let danmakuFullscreenFontScale = "bilimac.pref.danmakuFullscreenFontScale"
         static let danmakuSpeed = "bilimac.pref.danmakuSpeed"
         static let danmakuAreaRatio = "bilimac.pref.danmakuAreaRatio"
         static let danmakuBlockTop = "bilimac.pref.danmakuBlockTop"
@@ -388,6 +433,9 @@ final class AppSettings {
     var preferredAudioQuality: AudioQualityPreference {
         didSet { defaults.set(preferredAudioQuality.rawValue, forKey: Keys.preferredAudioQuality) }
     }
+    var preferHighFrameRate: Bool {
+        didSet { defaults.set(preferHighFrameRate, forKey: Keys.preferHighFrameRate) }
+    }
     var glslShaderDirectoryPath: String {
         didSet { defaults.set(glslShaderDirectoryPath, forKey: Keys.glslShaderDirectoryPath) }
     }
@@ -411,8 +459,17 @@ final class AppSettings {
     var skipOutroSeconds: Int {
         didSet { defaults.set(max(0, skipOutroSeconds), forKey: Keys.skipOutroSeconds) }
     }
+    var skipIntroOutroOnlyForBangumi: Bool {
+        didSet { defaults.set(skipIntroOutroOnlyForBangumi, forKey: Keys.skipIntroOutroOnlyForBangumi) }
+    }
     var autoPlayOnOpen: Bool {
         didSet { defaults.set(autoPlayOnOpen, forKey: Keys.autoPlayOnOpen) }
+    }
+    var autoEnterFullscreen: Bool {
+        didSet { defaults.set(autoEnterFullscreen, forKey: Keys.autoEnterFullscreen) }
+    }
+    var enableHapticFeedback: Bool {
+        didSet { defaults.set(enableHapticFeedback, forKey: Keys.enableHapticFeedback) }
     }
     var showHighEnergyCurve: Bool {
         didSet { defaults.set(showHighEnergyCurve, forKey: Keys.showHighEnergyCurve) }
@@ -472,6 +529,9 @@ final class AppSettings {
     }
     var danmakuFontScale: Double {
         didSet { defaults.set(danmakuFontScale, forKey: Keys.danmakuFontScale) }
+    }
+    var danmakuFullscreenFontScale: Double {
+        didSet { defaults.set(danmakuFullscreenFontScale, forKey: Keys.danmakuFullscreenFontScale) }
     }
     var danmakuSpeed: Double {
         didSet { defaults.set(danmakuSpeed, forKey: Keys.danmakuSpeed) }
@@ -781,6 +841,7 @@ final class AppSettings {
         self.defaultQuality = storedQuality > 0 ? storedQuality : 80
         self.preferredCodec = VideoCodecPreference(rawValue: defaults.string(forKey: Keys.preferredCodec) ?? "") ?? .auto
         self.preferredAudioQuality = AudioQualityPreference(rawValue: defaults.string(forKey: Keys.preferredAudioQuality) ?? "") ?? .auto
+        self.preferHighFrameRate = defaults.object(forKey: Keys.preferHighFrameRate) as? Bool ?? true
         self.glslShaderDirectoryPath = defaults.string(forKey: Keys.glslShaderDirectoryPath) ?? ""
         let storedAudioDev = defaults.string(forKey: Keys.mpvAudioDevice)?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.mpvAudioDevice = (storedAudioDev?.isEmpty == false) ? storedAudioDev! : "auto"
@@ -791,7 +852,10 @@ final class AppSettings {
         self.playRepeatMode = PlayRepeatMode(rawValue: defaults.string(forKey: Keys.playRepeatMode) ?? "") ?? .pause
         self.skipIntroSeconds = max(0, defaults.integer(forKey: Keys.skipIntroSeconds))
         self.skipOutroSeconds = max(0, defaults.integer(forKey: Keys.skipOutroSeconds))
+        self.skipIntroOutroOnlyForBangumi = defaults.object(forKey: Keys.skipIntroOutroOnlyForBangumi) as? Bool ?? true
         self.autoPlayOnOpen = defaults.object(forKey: Keys.autoPlayOnOpen) as? Bool ?? true
+        self.autoEnterFullscreen = defaults.bool(forKey: Keys.autoEnterFullscreen)
+        self.enableHapticFeedback = defaults.object(forKey: Keys.enableHapticFeedback) as? Bool ?? true
         self.showHighEnergyCurve = defaults.object(forKey: Keys.showHighEnergyCurve) as? Bool ?? true
         self.showSeekPreviewThumbnail = defaults.object(forKey: Keys.showSeekPreviewThumbnail) as? Bool ?? true
         self.defaultExpandDescription = defaults.bool(forKey: Keys.defaultExpandDescription)
@@ -816,6 +880,7 @@ final class AppSettings {
         self.danmakuEnabled = defaults.object(forKey: Keys.danmakuEnabled) as? Bool ?? true
         self.danmakuOpacity = min(1.0, max(0.2, defaults.object(forKey: Keys.danmakuOpacity) as? Double ?? 0.85))
         self.danmakuFontScale = min(1.5, max(0.7, defaults.object(forKey: Keys.danmakuFontScale) as? Double ?? 1.0))
+        self.danmakuFullscreenFontScale = min(2.0, max(0.7, defaults.object(forKey: Keys.danmakuFullscreenFontScale) as? Double ?? 1.25))
         self.danmakuSpeed = min(1.6, max(0.6, defaults.object(forKey: Keys.danmakuSpeed) as? Double ?? 1.0))
         self.danmakuAreaRatio = min(1.0, max(0.25, defaults.object(forKey: Keys.danmakuAreaRatio) as? Double ?? 0.75))
         self.danmakuBlockTop = defaults.bool(forKey: Keys.danmakuBlockTop)
@@ -865,7 +930,7 @@ final class AppSettings {
         let storedMaxVol = defaults.integer(forKey: Keys.mpvMaxVolumePercent)
         self.mpvMaxVolumePercent = storedMaxVol >= 100 ? min(200, storedMaxVol) : 100
         let storedBuf = defaults.integer(forKey: Keys.mpvBufferSizeMB)
-        self.mpvBufferSizeMB = storedBuf >= 16 ? min(256, storedBuf) : 64
+        self.mpvBufferSizeMB = storedBuf >= 16 ? min(256, storedBuf) : 128
         self.mpvVideoSync = defaults.string(forKey: Keys.mpvVideoSync) ?? "audio"
         self.mpvHwdecMode = MpvHwdecMode(rawValue: defaults.string(forKey: Keys.mpvHwdecMode) ?? "") ?? .autoSafe
         self.danmakuClickable = defaults.object(forKey: Keys.danmakuClickable) as? Bool ?? true
@@ -944,6 +1009,32 @@ final class AppSettings {
         var copy = blockedUpNames
         copy.removeValue(forKey: String(mid))
         blockedUpNames = copy
+    }
+
+    func mergeServerBlacklist(_ entries: [(mid: Int64, name: String)]) {
+        guard !entries.isEmpty else { return }
+        var existingSet = Set(blockedUpMids)
+        var mids = blockedUpMids
+        var names = blockedUpNames
+        var changedMids = false
+        var changedNames = false
+
+        for entry in entries where entry.mid > 0 {
+            if existingSet.insert(entry.mid).inserted {
+                mids.append(entry.mid)
+                changedMids = true
+            }
+            if !entry.name.isEmpty && names[String(entry.mid)] != entry.name {
+                names[String(entry.mid)] = entry.name
+                changedNames = true
+            }
+        }
+        if changedMids {
+            blockedUpMids = mids
+        }
+        if changedNames {
+            blockedUpNames = names
+        }
     }
 
     func shouldFilterFeedItem(_ item: VideoCardItem) -> Bool {
@@ -1027,6 +1118,7 @@ final class AppSettings {
         let danmakuEnabled: Bool
         let danmakuOpacity: Double
         let danmakuFontScale: Double
+        let danmakuFullscreenFontScale: Double?
         let danmakuSpeed: Double
         let danmakuAreaRatio: Double
         let danmakuBlockTop: Bool
@@ -1051,6 +1143,7 @@ final class AppSettings {
             danmakuEnabled: danmakuEnabled,
             danmakuOpacity: danmakuOpacity,
             danmakuFontScale: danmakuFontScale,
+            danmakuFullscreenFontScale: danmakuFullscreenFontScale,
             danmakuSpeed: danmakuSpeed,
             danmakuAreaRatio: danmakuAreaRatio,
             danmakuBlockTop: danmakuBlockTop,
@@ -1091,6 +1184,9 @@ final class AppSettings {
         danmakuEnabled = snapshot.danmakuEnabled
         danmakuOpacity = min(1.0, max(0.2, snapshot.danmakuOpacity))
         danmakuFontScale = min(1.5, max(0.7, snapshot.danmakuFontScale))
+        if let fsScale = snapshot.danmakuFullscreenFontScale {
+            danmakuFullscreenFontScale = min(2.0, max(0.7, fsScale))
+        }
         danmakuSpeed = min(1.6, max(0.6, snapshot.danmakuSpeed))
         danmakuAreaRatio = min(1.0, max(0.25, snapshot.danmakuAreaRatio))
         danmakuBlockTop = snapshot.danmakuBlockTop

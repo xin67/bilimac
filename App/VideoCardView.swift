@@ -40,9 +40,30 @@ struct VideoCardActionHandlers {
     var onBlockOwner: ((VideoCardItem) -> Void)?
 }
 
-struct VideoCardView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// Lightweight leaf hover highlight overlay so sweeping the pointer during scroll
+/// never invalidates parent card layout or re-evaluates `BiliCachedImage`.
+struct BiliCardHoverOverlay: View {
+    let cornerRadius: CGFloat
     @State private var isHovered = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .strokeBorder(Color.white.opacity(isHovered ? 0.22 : 0.0), lineWidth: 0.85)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color.white.opacity(isHovered ? 0.035 : 0.0))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .onHover { hovering in
+                if isHovered != hovering {
+                    isHovered = hovering
+                }
+            }
+            .allowsHitTesting(false)
+    }
+}
+
+struct VideoCardView: View {
     @State private var isShowingBlockConfirm = false
 
     let item: VideoCardItem
@@ -57,9 +78,9 @@ struct VideoCardView: View {
             coverSection
             metaSection
         }
-        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: isHovered)
-        .onHover { hovering in
-            isHovered = hovering
+        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
+        .overlay {
+            BiliCardHoverOverlay(cornerRadius: BiliRadius.card)
         }
         .contentShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
         .contextMenu {
@@ -91,21 +112,6 @@ struct VideoCardView: View {
                 BiliCachedImage(urlString: item.pic, contentMode: .fill) {
                     coverPlaceholder(symbol: "play.rectangle")
                 }
-                .scaleEffect(isHovered && !reduceMotion ? 1.035 : 1.0)
-                .animation(.easeOut(duration: 0.22), value: isHovered)
-            }
-            .overlay {
-                // 鼠标悬停时的柔和液态玻璃高光扫过层
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(isHovered ? 0.20 : 0.0),
-                        Color.white.opacity(isHovered ? 0.06 : 0.0),
-                        Color.clear,
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .allowsHitTesting(false)
             }
             .overlay(alignment: .topLeading) {
                 if let rank = rankNumber, rank > 0 {
@@ -126,20 +132,6 @@ struct VideoCardView: View {
                     style: .continuous
                 )
             )
-            .overlay {
-                UnevenRoundedRectangle(
-                    topLeadingRadius: BiliRadius.card,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: BiliRadius.card,
-                    style: .continuous
-                )
-                .strokeBorder(
-                    Color.white.opacity(isHovered ? 0.24 : 0.0),
-                    lineWidth: 0.8
-                )
-                .allowsHitTesting(false)
-            }
             .background {
                 if let coverAnchorBox {
                     HeroCoverFrameAnchorView(box: coverAnchorBox)
@@ -185,7 +177,6 @@ struct VideoCardView: View {
                 Capsule()
                     .strokeBorder(.white.opacity(rank <= 3 ? 0.35 : 0.16), lineWidth: 0.6)
             }
-            .shadow(color: .black.opacity(0.24), radius: 3, y: 1)
     }
 
     private var metaSection: some View {
@@ -247,15 +238,12 @@ struct VideoCardView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 22, height: 18)
-                .background(
-                    Color.primary.opacity(isHovered ? 0.09 : 0.001),
-                    in: Capsule()
-                )
+                .contentShape(Capsule())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .opacity(isHovered ? 1 : 0.45)
+        .opacity(0.72)
         .help("更多操作")
     }
 

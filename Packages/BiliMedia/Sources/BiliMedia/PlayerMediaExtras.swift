@@ -55,7 +55,7 @@ public enum VideoFitMode: String, CaseIterable, Identifiable, Sendable {
 
 // MARK: - 高级弹幕（Mode 7 定位 / 动画弹幕）解析模型
 
-public struct AdvancedDanmakuSpec: Sendable, Equatable {
+public struct AdvancedDanmakuSpec: Sendable, Equatable, Hashable {
     public let startX: Double
     public let startY: Double
     public let endX: Double

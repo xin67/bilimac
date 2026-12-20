@@ -35,6 +35,8 @@ public struct DanmakuItem: Sendable, Equatable, Hashable, Identifiable {
     public let ctime: Int64
     public let midHash: String
     public let idStr: String
+    /// VIP gradual colorful danmaku (protobuf field 24 == 60001, matching PiliPlus DmColorfulType.VipGradualColor)
+    public let isColorful: Bool
 
     public var progressSeconds: Double {
         Double(progressMs) / 1000.0
@@ -50,7 +52,8 @@ public struct DanmakuItem: Sendable, Equatable, Hashable, Identifiable {
         weight: Int = 0,
         ctime: Int64 = 0,
         midHash: String = "",
-        idStr: String = ""
+        idStr: String = "",
+        isColorful: Bool = false
     ) {
         self.id = id
         self.progressMs = max(0, progressMs)
@@ -62,6 +65,7 @@ public struct DanmakuItem: Sendable, Equatable, Hashable, Identifiable {
         self.ctime = ctime
         self.midHash = midHash
         self.idStr = idStr
+        self.isColorful = isColorful
     }
 }
 
@@ -99,7 +103,8 @@ public struct DanmakuService: Sendable {
         progressMs: Int,
         mode: Int = 1,
         colorRGB: UInt32 = 0xFFFFFF,
-        fontSize: Int = 25
+        fontSize: Int = 25,
+        colorful: Bool = false
     ) async throws -> DanmakuItem {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, cid > 0 else {
@@ -116,18 +121,22 @@ public struct DanmakuService: Sendable {
 
         let clampedProgress = max(0, progressMs)
         let rnd = Int64(Date().timeIntervalSince1970 * 1_000_000)
+        let resolvedColor: UInt32 = colorful ? 0xFFFFFF : (colorRGB & 0x00FF_FFFF)
         var parts = [
             "type=1",
             "oid=\(cid)",
             "msg=\(BiliCrypto.rfc3986Encode(trimmed))",
             "progress=\(clampedProgress)",
-            "color=\(colorRGB & 0x00FF_FFFF)",
+            "color=\(resolvedColor)",
             "fontsize=\(fontSize)",
             "pool=0",
             "mode=\(mode)",
             "rnd=\(rnd)",
             "csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))",
         ]
+        if colorful {
+            parts.append("colorful=60001")
+        }
         if aid > 0 {
             parts.append("aid=\(aid)")
         }
@@ -153,9 +162,10 @@ public struct DanmakuService: Sendable {
             progressMs: clampedProgress,
             mode: DanmakuMode(rawMode: mode),
             fontSize: fontSize,
-            colorRGB: colorRGB,
+            colorRGB: resolvedColor,
             content: trimmed,
-            ctime: Int64(Date().timeIntervalSince1970)
+            ctime: Int64(Date().timeIntervalSince1970),
+            isColorful: colorful
         )
     }
 
@@ -230,6 +240,7 @@ public struct DanmakuService: Sendable {
         var ctime: Int64 = 0
         var weight = 0
         var idStr = ""
+        var colorfulType = 0
 
         try reader.forEachField { field in
             switch field.fieldNumber {
@@ -255,6 +266,8 @@ public struct DanmakuService: Sendable {
                 weight = Int(field.int32Value ?? Int32(weight))
             case 12:
                 idStr = field.stringValue ?? idStr
+            case 24:
+                colorfulType = Int(field.int32Value ?? Int32(colorfulType))
             default:
                 break
             }
@@ -276,7 +289,8 @@ public struct DanmakuService: Sendable {
             weight: weight,
             ctime: ctime,
             midHash: midHash,
-            idStr: idStr
+            idStr: idStr,
+            isColorful: colorfulType == 60001
         )
     }
 }

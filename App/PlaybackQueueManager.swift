@@ -14,6 +14,7 @@ final class PlaybackQueueManager {
     var queueTitle: String = "播放队列"
     var items: [VideoCardItem] = []
     var currentIndex: Int = 0
+    var isReversed: Bool = false
 
     private init() {}
 
@@ -128,6 +129,17 @@ final class PlaybackQueueManager {
         }
     }
 
+    func toggleReverseOrder() {
+        let currentID = items.indices.contains(currentIndex) ? items[currentIndex].id : nil
+        items.reverse()
+        isReversed.toggle()
+        if let currentID, let newIdx = items.firstIndex(where: { $0.id == currentID }) {
+            currentIndex = newIdx
+        } else {
+            currentIndex = 0
+        }
+    }
+
     func clear() {
         items.removeAll()
         currentIndex = 0
@@ -199,6 +211,16 @@ struct PlaybackQueueSheetView: View {
                 }
 
                 Spacer()
+
+                if manager.items.count > 1 {
+                    Button {
+                        manager.toggleReverseOrder()
+                    } label: {
+                        Label(manager.isReversed ? "恢复正序" : "倒序播放", systemImage: "arrow.up.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
 
                 if !manager.items.isEmpty {
                     Button(role: .destructive) {

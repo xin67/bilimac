@@ -737,7 +737,7 @@ final class SearchViewModel {
             return nil
         }
         return VideoCardItem(
-            bvid: "",
+            bvid: BiliIdConverter.av2bv(aid),
             aid: aid,
             title: "直达视频 av\(aid)",
             pic: "",
@@ -2427,6 +2427,10 @@ private final class FeedPullToRefreshTracker {
     var isRefreshingByPull = false
     var refreshRequestToken = UUID()
 
+    var isIdle: Bool {
+        pullDistance == 0 && !isArmed && !isRefreshingByPull
+    }
+
     var isLoading = false {
         didSet {
             if !isLoading && isRefreshingByPull {
@@ -2473,7 +2477,7 @@ private final class FeedPullToRefreshTracker {
         guard canTriggerNow, startedNearTop else { return }
         if !isArmed && effectivePull >= triggerThreshold {
             isArmed = true
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            BiliHaptics.perform(.alignment)
         }
     }
 
@@ -2522,7 +2526,7 @@ private final class FeedPullToRefreshTracker {
             pullDistance = max(pullDistance, wheelPull)
             if !isArmed && wheelPull >= triggerThreshold {
                 isArmed = true
-                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                BiliHaptics.perform(.alignment)
             }
             wheelResetTask?.cancel()
             wheelResetTask = Task { [weak self] in
@@ -2690,41 +2694,52 @@ private final class FeedScrollProbeNSView: NSView {
     }
 
     @objc private func handleDidLiveScroll(_ notification: Notification) {
-        guard let scrollView = observedScrollView else { return }
+        guard let scrollView = observedScrollView, let tracker else { return }
         let metrics = scrollMetrics(for: scrollView)
-        tracker?.updateFromScrollView(overscroll: metrics.overscroll, distanceFromTop: metrics.distanceFromTop)
+        if metrics.distanceFromTop > 16 && tracker.isIdle { return }
+        tracker.updateFromScrollView(overscroll: metrics.overscroll, distanceFromTop: metrics.distanceFromTop)
     }
 
     @objc private func handleClipViewBoundsChanged(_ notification: Notification) {
-        guard let scrollView = observedScrollView else { return }
+        guard let scrollView = observedScrollView, let tracker else { return }
         let metrics = scrollMetrics(for: scrollView)
-        tracker?.updateFromScrollView(overscroll: metrics.overscroll, distanceFromTop: metrics.distanceFromTop)
+        if metrics.distanceFromTop > 16 && tracker.isIdle { return }
+        tracker.updateFromScrollView(overscroll: metrics.overscroll, distanceFromTop: metrics.distanceFromTop)
     }
 
     @objc private func handleDidEndLiveScroll(_ notification: Notification) {
-        tracker?.completePullInteraction()
+        guard let tracker, !tracker.isIdle else { return }
+        tracker.completePullInteraction()
     }
 
     private func handleScrollWheelEvent(_ event: NSEvent) {
         guard let scrollView = observedScrollView,
+              let tracker,
               let myWindow = self.window,
               event.window === myWindow,
               !isHiddenOrHasHiddenAncestor else {
             return
         }
+        // 惯性滑行阶段无需触发下拉刷新计算
+        if event.phase == [] && event.momentumPhase != [] && tracker.isIdle {
+            return
+        }
+        let metrics = scrollMetrics(for: scrollView)
+        if metrics.distanceFromTop > 16 && tracker.isIdle && event.phase != .began {
+            return
+        }
         let pointInScrollView = scrollView.convert(event.locationInWindow, from: nil)
         guard scrollView.bounds.contains(pointInScrollView) else { return }
 
-        let metrics = scrollMetrics(for: scrollView)
         if event.hasPreciseScrollingDeltas {
-            tracker?.handlePreciseScrollDelta(
+            tracker.handlePreciseScrollDelta(
                 event.scrollingDeltaY,
                 phase: event.phase,
                 distanceFromTop: metrics.distanceFromTop,
                 currentOverscroll: metrics.overscroll
             )
         } else {
-            tracker?.handleDiscreteWheelDelta(
+            tracker.handleDiscreteWheelDelta(
                 event.scrollingDeltaY,
                 distanceFromTop: metrics.distanceFromTop
             )

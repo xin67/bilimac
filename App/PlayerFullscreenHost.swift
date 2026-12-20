@@ -43,6 +43,7 @@ private struct FullscreenPlayerRootView: View {
         .background(Color.black)
         .ignoresSafeArea(.all)
         .biliToastHost(center: viewModel.toastCenter)
+        .modifier(VideoPlayerModalSheetsModifier(viewModel: viewModel, isFullscreenHost: true))
         .environment(\.colorScheme, .dark)
         .environment(fullscreenState)
     }
@@ -93,6 +94,26 @@ private struct FullscreenLivePlayerRootView: View {
                 onActivity: { registerActivity() },
                 onExit: { scheduleAutoHide(delay: 0.6) }
             )
+
+            if viewModel.isAudioOnlyMode {
+                ZStack {
+                    Color.black.opacity(0.86)
+                    VStack(spacing: 14) {
+                        BiliAvatarView(urlString: viewModel.displayFace, size: 78)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 1.5))
+                        Text("纯音频模式")
+                            .biliFont(.sectionTitle)
+                            .foregroundStyle(.white)
+                        Text(viewModel.displayUname)
+                            .biliFont(.meta)
+                            .foregroundStyle(.white.opacity(0.76))
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 22)
+                    .biliGlass(.clear, in: RoundedRectangle(cornerRadius: 20, style: .continuous), dimming: 0.25)
+                }
+                .allowsHitTesting(false)
+            }
 
             LiveOnScreenDanmakuOverlay(
                 controller: viewModel.screenDanmakuController,
@@ -222,6 +243,19 @@ private struct FullscreenLivePlayerRootView: View {
 
                         Button {
                             registerActivity()
+                            viewModel.toggleAudioOnlyMode()
+                        } label: {
+                            Image(systemName: viewModel.isAudioOnlyMode ? "headphones.circle.fill" : "headphones")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(viewModel.isAudioOnlyMode ? Color.accentColor : .white.opacity(0.86))
+                                .frame(width: 28, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(viewModel.isAudioOnlyMode ? "切回视频画面" : "切换纯音频模式")
+
+                        Button {
+                            registerActivity()
                             isLiveDanmakuEnabled.toggle()
                         } label: {
                             Image(systemName: isLiveDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
@@ -231,6 +265,7 @@ private struct FullscreenLivePlayerRootView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .help("切换弹幕 (D)")
 
                         Menu {
                             ForEach(LiveVideoFitMode.allCases) { mode in
@@ -826,6 +861,11 @@ final class PlayerFullscreenWindowController: NSObject, NSWindowDelegate {
                     return nil
                 case 46: // M
                     liveVM.toggleMute()
+                    return nil
+                case 2: // D
+                    let current = UserDefaults.standard.object(forKey: "bilimac.pref.liveDanmakuEnabled") as? Bool ?? true
+                    UserDefaults.standard.set(!current, forKey: "bilimac.pref.liveDanmakuEnabled")
+                    liveVM.toastCenter.show(!current ? "已开启直播弹幕" : "已关闭直播弹幕", systemImage: !current ? "captions.bubble.fill" : "captions.bubble")
                     return nil
                 default:
                     return event

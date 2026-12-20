@@ -24,6 +24,7 @@ struct SpaceExtendedTabsSheetView: View {
     let service: SpaceService
     let onSelectVideo: (VideoCardItem) -> Void
     var onSelectPgc: ((PgcCardItem) -> Void)? = nil
+    var onSelectDynamic: ((DynamicFeedItem) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTab: SpaceExtendedSubTab = .opus
@@ -40,6 +41,7 @@ struct SpaceExtendedTabsSheetView: View {
     @State private var publicFavs: [SpacePublicFavFolder] = []
     @State private var dynKeyword = ""
     @State private var dynResults: [SpaceDynamicSearchItem] = []
+    @State private var openingDynamicId: String? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -223,15 +225,38 @@ struct SpaceExtendedTabsSheetView: View {
                 .padding([.horizontal, .top], 16)
 
                 List(dynResults) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(item.authorName).font(.caption.bold())
-                            Spacer()
-                            Text(item.pubTime).font(.caption2).foregroundStyle(.secondary)
+                    Button {
+                        Task { await openSearchedDynamic(item) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(item.authorName.isEmpty ? uname : item.authorName)
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Text(item.pubTime)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(item.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            if openingDynamicId == item.id {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
-                        Text(item.text).font(.subheadline)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 4)
+                    .buttonStyle(.plain)
+                    .disabled(openingDynamicId != nil)
                 }
             }
         }
@@ -291,6 +316,26 @@ struct SpaceExtendedTabsSheetView: View {
         }
         isLoading = false
     }
+
+    private func openSearchedDynamic(_ item: SpaceDynamicSearchItem) async {
+        guard openingDynamicId == nil else { return }
+        openingDynamicId = item.id
+        defer { openingDynamicId = nil }
+
+        let fallback = DynamicFeedItem(
+            idStr: item.id,
+            type: "DYNAMIC_TYPE_WORD",
+            author: DynamicAuthor(
+                mid: mid,
+                name: item.authorName.isEmpty ? uname : item.authorName,
+                pubTime: item.pubTime
+            ),
+            text: item.text
+        )
+        let resolved = (try? await DynamicService(client: service.client).fetchDynamicDetail(id: item.id)) ?? fallback
+        onSelectDynamic?(resolved)
+        dismiss()
+    }
 }
 
 struct EditProfileSheetView: View {
@@ -298,48 +343,159 @@ struct EditProfileSheetView: View {
     @State var uname: String
     @State var sign: String
     @State var sex: String = "保密"
-    @State var birthday: String = "2000-01-01"
+    @State var birthday: String = ""
+    var currentFaceURL: String = ""
     var onSaved: (() -> Void)? = nil
+    @State private var isLoadingProfile = true
     @State private var isSaving = false
+    @State private var isUploadingAvatar = false
+    @State private var avatarPreviewImage: NSImage?
     @State private var feedback: String?
+    @State private var isErrorFeedback = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("编辑个人资料").font(.title3.bold())
-            Form {
-                TextField("昵称", text: $uname)
-                TextField("个性签名", text: $sign)
-                Picker("性别", selection: $sex) {
-                    Text("男").tag("男")
-                    Text("女").tag("女")
-                    Text("保密").tag("保密")
-                }
-                TextField("生日 (YYYY-MM-DD)", text: $birthday)
+        VStack(spacing: 0) {
+            BiliSheetHeader(title: "编辑个人资料", subtitle: "头像、昵称、签名、性别与生日") {
+                dismiss()
             }
-            .formStyle(.grouped)
+            Divider().opacity(0.4)
+
+            if isLoadingProfile {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("正在从 B 站同步当前资料…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 220)
+            } else {
+                Form {
+                    Section("头像") {
+                        HStack(spacing: 14) {
+                            if let avatarPreviewImage {
+                                Image(nsImage: avatarPreviewImage)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(Circle())
+                            } else {
+                                BiliAvatarView(urlString: currentFaceURL, size: 56)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("支持 JPG / PNG 头像图片")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Button {
+                                    pickAndUploadAvatar()
+                                } label: {
+                                    if isUploadingAvatar {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Label("更换头像", systemImage: "photo.badge.plus")
+                                    }
+                                }
+                                .biliGlassButton()
+                                .disabled(isUploadingAvatar)
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    Section("基本资料") {
+                        TextField("昵称", text: $uname)
+                        TextField("个性签名", text: $sign)
+                        Picker("性别", selection: $sex) {
+                            Text("男").tag("男")
+                            Text("女").tag("女")
+                            Text("保密").tag("保密")
+                        }
+                        TextField("生日 (YYYY-MM-DD)", text: $birthday)
+                    }
+                }
+                .formStyle(.grouped)
+            }
 
             if let feedback {
-                Text(feedback).font(.caption).foregroundStyle(BiliPalette.biliPink)
+                Text(feedback)
+                    .font(.caption)
+                    .foregroundStyle(isErrorFeedback ? .red : BiliPalette.biliPink)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 8)
             }
 
+            Divider().opacity(0.4)
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
+                    .biliGlassButton()
                 Button(isSaving ? "保存中…" : "保存资料") {
                     Task { await save() }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isSaving || uname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .biliGlassButton(prominent: true)
+                .disabled(
+                    isLoadingProfile
+                        || isSaving
+                        || uname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+            }
+            .padding(14)
+        }
+        .frame(width: 460, height: 470)
+        .task {
+            await loadServerProfile()
+        }
+    }
+
+    private func loadServerProfile() async {
+        isLoadingProfile = true
+        defer { isLoadingProfile = false }
+        do {
+            let remote = try await service.fetchAccountProfile()
+            if !remote.uname.isEmpty { uname = remote.uname }
+            sign = remote.sign
+            if !remote.sex.isEmpty { sex = remote.sex }
+            if !remote.birthday.isEmpty { birthday = remote.birthday }
+        } catch {
+            feedback = "拉取当前资料失败（保存前请确认性别与生日）：\(error.localizedDescription)"
+            isErrorFeedback = true
+        }
+    }
+
+    private func pickAndUploadAvatar() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.jpeg, .png]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "上传头像"
+        guard panel.runModal() == .OK, let url = panel.url,
+              let data = try? Data(contentsOf: url) else {
+            return
+        }
+        if let nsImage = NSImage(data: data) {
+            avatarPreviewImage = nsImage
+        }
+        Task {
+            isUploadingAvatar = true
+            feedback = nil
+            isErrorFeedback = false
+            defer { isUploadingAvatar = false }
+            do {
+                try await service.updateUserAvatar(imageData: data, filename: url.lastPathComponent)
+                feedback = "头像已更新"
+                onSaved?()
+            } catch {
+                feedback = "头像上传失败：\(error.localizedDescription)"
+                isErrorFeedback = true
             }
         }
-        .padding(20)
-        .frame(width: 440)
     }
 
     private func save() async {
         isSaving = true
         feedback = nil
+        isErrorFeedback = false
         do {
             try await service.updateUserProfile(uname: uname, sign: sign, sex: sex, birthday: birthday)
             feedback = "资料已更新"
@@ -348,8 +504,180 @@ struct EditProfileSheetView: View {
             dismiss()
         } catch {
             feedback = error.localizedDescription
+            isErrorFeedback = true
         }
         isSaving = false
+    }
+}
+
+// MARK: - 1.5 原生内容举报弹窗（用户 / 动态 / 视频，macOS 26+ Liquid Glass）
+
+enum BiliReportTarget: Identifiable, Sendable {
+    case user(mid: Int64, name: String)
+    case dynamic(mid: Int64, dynamicId: String, title: String)
+    case video(aid: Int64, title: String)
+
+    var id: String {
+        switch self {
+        case let .user(mid, _): return "user-\(mid)"
+        case let .dynamic(_, dynId, _): return "dyn-\(dynId)"
+        case let .video(aid, _): return "video-\(aid)"
+        }
+    }
+
+    var sheetTitle: String {
+        switch self {
+        case .user: return "举报用户"
+        case .dynamic: return "举报动态"
+        case .video: return "举报视频"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case let .user(mid, name): return "\(name) (UID \(mid))"
+        case let .dynamic(_, dynId, title): return title.isEmpty ? "动态 #\(dynId)" : title
+        case let .video(aid, title): return title.isEmpty ? "av\(aid)" : title
+        }
+    }
+
+    var reasons: [(code: Int, label: String)] {
+        switch self {
+        case .user:
+            return [
+                (1, "头像/昵称/签名违规"),
+                (2, "发布违法违规信息"),
+                (3, "垃圾广告/营销号"),
+                (4, "人身攻击/骚扰"),
+                (5, "冒充他人/虚假认证"),
+            ]
+        case .dynamic:
+            return [
+                (1, "垃圾广告"),
+                (2, "色情低俗"),
+                (4, "违法违禁"),
+                (5, "人身攻击/引战"),
+                (7, "虚假信息/谣言"),
+                (8, "抄袭/侵权"),
+                (9, "其他违规内容"),
+            ]
+        case .video:
+            return [
+                (1, "违法违禁"),
+                (2, "色情低俗"),
+                (3, "赌博诈骗"),
+                (4, "人身攻击"),
+                (5, "侵犯隐私/版权"),
+                (6, "垃圾广告/引流"),
+                (7, "标题党/封面党"),
+                (8, "引人不适/血腥暴力"),
+            ]
+        }
+    }
+}
+
+struct BiliContentReportSheetView: View {
+    let client: BiliClient
+    let target: BiliReportTarget
+    var onOpenWebFallback: (() -> Void)? = nil
+    var onSubmitted: ((String) -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedReasonCode: Int = 1
+    @State private var detailText: String = ""
+    @State private var isSubmitting = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            BiliSheetHeader(title: target.sheetTitle, subtitle: target.subtitle) {
+                dismiss()
+            }
+            Divider().opacity(0.4)
+
+            Form {
+                Section("举报理由") {
+                    Picker("违规类型", selection: $selectedReasonCode) {
+                        ForEach(target.reasons, id: \.code) { item in
+                            Text(item.label).tag(item.code)
+                        }
+                    }
+                    .pickerStyle(.radioGroup)
+                }
+
+                Section("补充说明（可选）") {
+                    TextEditor(text: $detailText)
+                        .frame(height: 76)
+                        .font(.subheadline)
+                }
+            }
+            .formStyle(.grouped)
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+            }
+
+            Divider().opacity(0.4)
+            HStack {
+                if let onOpenWebFallback {
+                    Button("打开网页举报") {
+                        dismiss()
+                        onOpenWebFallback()
+                    }
+                    .biliGlassButton()
+                }
+                Spacer()
+                Button("取消") { dismiss() }
+                    .biliGlassButton()
+                Button(isSubmitting ? "提交中…" : "提交举报") {
+                    Task { await submit() }
+                }
+                .biliGlassButton(prominent: true)
+                .disabled(isSubmitting)
+            }
+            .padding(14)
+        }
+        .frame(width: 460, height: 470)
+        .onAppear {
+            selectedReasonCode = target.reasons.first?.code ?? 1
+        }
+    }
+
+    private func submit() async {
+        isSubmitting = true
+        errorMessage = nil
+        defer { isSubmitting = false }
+        let service = SpaceService(client: client)
+        let selectedLabel = target.reasons.first(where: { $0.code == selectedReasonCode })?.label ?? "其他违规"
+        let trimmedDesc = detailText.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            switch target {
+            case let .user(mid, _):
+                let reasonStr = trimmedDesc.isEmpty ? selectedLabel : "\(selectedLabel)：\(trimmedDesc)"
+                try await service.reportUser(mid: mid, reason: reasonStr, reasonV2: selectedReasonCode)
+            case let .dynamic(mid, dynamicId, _):
+                try await service.reportDynamic(
+                    mid: mid,
+                    dynamicId: dynamicId,
+                    reasonType: selectedReasonCode,
+                    reasonDesc: trimmedDesc.isEmpty ? selectedLabel : trimmedDesc
+                )
+            case let .video(aid, _):
+                try await service.reportVideo(
+                    aid: aid,
+                    reason: selectedReasonCode,
+                    desc: trimmedDesc.isEmpty ? selectedLabel : trimmedDesc
+                )
+            }
+            onSubmitted?("已提交\(target.sheetTitle)")
+            dismiss()
+        } catch {
+            errorMessage = "提交失败：\(error.localizedDescription)"
+        }
     }
 }
 
@@ -551,6 +879,7 @@ struct LiveAdvancedToolsSheetView: View {
     let roomId: Int64
     let service: LiveService
     var initialTab: Tab = .emoticons
+    var onShieldRulesChanged: (([String], Set<Int64>) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTab: Tab
@@ -561,10 +890,16 @@ struct LiveAdvancedToolsSheetView: View {
     @State private var statusText: String?
     @State private var isLoading = false
 
-    init(roomId: Int64, service: LiveService, initialTab: Tab = .emoticons) {
+    init(
+        roomId: Int64,
+        service: LiveService,
+        initialTab: Tab = .emoticons,
+        onShieldRulesChanged: (([String], Set<Int64>) -> Void)? = nil
+    ) {
         self.roomId = roomId
         self.service = service
         self.initialTab = initialTab
+        self.onShieldRulesChanged = onShieldRulesChanged
         _selectedTab = State(initialValue: initialTab)
     }
 
@@ -617,23 +952,36 @@ struct LiveAdvancedToolsSheetView: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84))], spacing: 10) {
                     ForEach(activeEmotes) { emote in
+                        let unlocked = emote.isOfficial
                         Button {
                             Task { await sendEmote(emote) }
                         } label: {
-                            VStack(spacing: 4) {
-                                if !emote.url.isEmpty {
-                                    BiliCachedImage(urlString: emote.url, contentMode: .fit, variant: .thumbnail)
-                                        .frame(width: 44, height: 44)
+                            ZStack(alignment: .topTrailing) {
+                                VStack(spacing: 4) {
+                                    if !emote.url.isEmpty {
+                                        BiliCachedImage(urlString: emote.url, contentMode: .fit, variant: .thumbnail)
+                                            .frame(width: 44, height: 44)
+                                    }
+                                    Text(emote.emoji)
+                                        .font(.caption2)
+                                        .lineLimit(1)
                                 }
-                                Text(emote.emoji)
-                                    .font(.caption2)
-                                    .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                                .padding(6)
+                                .opacity(unlocked ? 1.0 : 0.42)
+
+                                if !unlocked {
+                                    Image(systemName: "lock.fill")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(4)
+                                }
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(6)
                             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
                         }
                         .buttonStyle(.plain)
+                        .disabled(!unlocked)
+                        .help(unlocked ? emote.emoji : "\(emote.emoji)（粉丝/舰长专属未解锁）")
                     }
                 }
             }
@@ -711,6 +1059,7 @@ struct LiveAdvancedToolsSheetView: View {
             selectedPkgId = packages.first?.id
         }
         roomConfig = (try? await service.fetchLiveUserRoomConfig(roomId: roomId)) ?? LiveUserRoomConfig()
+        onShieldRulesChanged?(roomConfig.shieldKeywords, Set(roomConfig.shieldUsers.map(\.uid)))
         isLoading = false
     }
 
@@ -734,67 +1083,137 @@ struct WhisperSessionSettingsSheetView: View {
     let talkerUid: Int64
     let talkerName: String
     let service: MessageService
+    var initialIsTop: Bool = false
+    var onTopChanged: ((Bool) -> Void)? = nil
+    var onSessionDeleted: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var privacy = WhisperSessionPrivacy()
     @State private var isTop = false
+    @State private var isLoading = true
+    @State private var isDeleting = false
     @State private var statusMessage: String?
+    @State private var isErrorStatus = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("私信会话设置 · \(talkerName)")
-                .font(.title3.bold())
-
-            Form {
-                Toggle("消息免打扰（DND）", isOn: $privacy.dndEnabled)
-                    .onChange(of: privacy.dndEnabled) { _, newValue in
-                        Task {
-                            try? await service.setSessionDnd(talkerUid: talkerUid, enabled: newValue)
-                            statusMessage = newValue ? "已开启免打扰" : "已关闭免打扰"
-                        }
-                    }
-
-                Toggle("置顶该会话", isOn: $isTop)
-                    .onChange(of: isTop) { _, newValue in
-                        Task {
-                            try? await service.setSessionTop(talkerId: talkerUid, isTop: newValue)
-                            statusMessage = newValue ? "已置顶会话" : "已取消置顶"
-                        }
-                    }
-
-                Toggle("屏蔽对方消息推送", isOn: Binding(
-                    get: { privacy.pushSetting == 1 },
-                    set: { blocked in
-                        privacy.pushSetting = blocked ? 1 : 0
-                        Task {
-                            try? await service.setSessionPushSetting(talkerUid: talkerUid, setting: privacy.pushSetting)
-                            statusMessage = blocked ? "已屏蔽对方消息" : "已恢复接收消息"
-                        }
-                    }
-                ))
+        VStack(spacing: 0) {
+            BiliSheetHeader(title: "私信会话设置", subtitle: talkerName) {
+                dismiss()
             }
-            .formStyle(.grouped)
+            Divider().opacity(0.4)
+
+            if isLoading {
+                ProgressView("正在同步会话设置…")
+                    .frame(maxWidth: .infinity, minHeight: 160)
+            } else {
+                Form {
+                    Toggle("消息免打扰（DND）", isOn: Binding(
+                        get: { privacy.dndEnabled },
+                        set: { newValue in
+                            let prev = privacy.dndEnabled
+                            privacy.dndEnabled = newValue
+                            Task {
+                                do {
+                                    try await service.setSessionDnd(talkerUid: talkerUid, enabled: newValue)
+                                    isErrorStatus = false
+                                    statusMessage = newValue ? "已开启免打扰" : "已关闭免打扰"
+                                } catch {
+                                    privacy.dndEnabled = prev
+                                    isErrorStatus = true
+                                    statusMessage = "设置免打扰失败：\(error.localizedDescription)"
+                                }
+                            }
+                        }
+                    ))
+
+                    Toggle("置顶该会话", isOn: Binding(
+                        get: { isTop },
+                        set: { newValue in
+                            let prev = isTop
+                            isTop = newValue
+                            Task {
+                                do {
+                                    try await service.setSessionTop(talkerId: talkerUid, isTop: newValue)
+                                    onTopChanged?(newValue)
+                                    isErrorStatus = false
+                                    statusMessage = newValue ? "已置顶会话" : "已取消置顶"
+                                } catch {
+                                    isTop = prev
+                                    isErrorStatus = true
+                                    statusMessage = "设置置顶失败：\(error.localizedDescription)"
+                                }
+                            }
+                        }
+                    ))
+
+                    Toggle("屏蔽对方消息推送", isOn: Binding(
+                        get: { privacy.pushSetting == 1 },
+                        set: { blocked in
+                            let prev = privacy.pushSetting
+                            let next = blocked ? 1 : 0
+                            privacy.pushSetting = next
+                            Task {
+                                do {
+                                    try await service.setSessionPushSetting(talkerUid: talkerUid, setting: next)
+                                    isErrorStatus = false
+                                    statusMessage = blocked ? "已屏蔽对方消息" : "已恢复接收消息"
+                                } catch {
+                                    privacy.pushSetting = prev
+                                    isErrorStatus = true
+                                    statusMessage = "设置推送失败：\(error.localizedDescription)"
+                                }
+                            }
+                        }
+                    ))
+                }
+                .formStyle(.grouped)
+            }
 
             if let statusMessage {
-                Text(statusMessage).font(.caption).foregroundStyle(BiliPalette.biliPink)
+                Text(statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(isErrorStatus ? .red : BiliPalette.biliPink)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
             }
 
+            Divider().opacity(0.4)
             HStack {
-                Button("删除会话", role: .destructive) {
+                Button(isDeleting ? "删除中…" : "删除会话", role: .destructive) {
                     Task {
-                        try? await service.removeSession(talkerId: talkerUid)
-                        dismiss()
+                        isDeleting = true
+                        defer { isDeleting = false }
+                        do {
+                            try await service.removeSession(talkerId: talkerUid)
+                            onSessionDeleted?()
+                            dismiss()
+                        } catch {
+                            isErrorStatus = true
+                            statusMessage = "删除会话失败：\(error.localizedDescription)"
+                        }
                     }
                 }
+                .biliGlassButton()
+                .disabled(isDeleting)
+
                 Spacer()
+
                 Button("完成") { dismiss() }
-                    .buttonStyle(.borderedProminent)
+                    .biliGlassButton(prominent: true)
             }
+            .padding(14)
         }
-        .padding(20)
-        .frame(width: 420)
+        .frame(width: 440)
         .task {
-            privacy = (try? await service.fetchSessionPrivacy(talkerUid: talkerUid)) ?? WhisperSessionPrivacy()
+            isTop = initialIsTop
+            isLoading = true
+            defer { isLoading = false }
+            do {
+                privacy = try await service.fetchSessionPrivacy(talkerUid: talkerUid)
+            } catch {
+                isErrorStatus = true
+                statusMessage = "读取会话隐私设置失败：\(error.localizedDescription)"
+            }
         }
     }
 }

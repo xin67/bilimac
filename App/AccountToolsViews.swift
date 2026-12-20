@@ -162,6 +162,11 @@ struct AccountCenterScreen: View {
     var isActiveTab: Bool = true
     @State private var isShowingFollowTagManager = false
     @State private var didCopyUID = false
+    @State private var mutatingMedalId: Int64? = nil
+    @State private var pendingDeleteMedal: FansMedalItem? = nil
+    @State private var medalStatusMessage: String? = nil
+    @State private var pendingRemoveFollower: RelationUserItem? = nil
+    @State private var relationActionNotice: String? = nil
 
     var body: some View {
         Group {
@@ -211,6 +216,8 @@ struct AccountCenterScreen: View {
                                 Text("Lv.\(user.level)")
                                     .biliFont(.badge)
                                     .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
                                     .background(Color.accentColor, in: Capsule())
@@ -219,6 +226,8 @@ struct AccountCenterScreen: View {
                                 Text("大会员")
                                     .biliFont(.badge)
                                     .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 1.5)
                                     .background(BiliPalette.biliPink, in: Capsule())
@@ -442,100 +451,319 @@ struct AccountCenterScreen: View {
     }
 
     private func relationUsersGridBody(_ users: [RelationUserItem]) -> some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 260, maximum: 380), spacing: BiliSpacing.md)],
-            spacing: BiliSpacing.md
-        ) {
-            ForEach(users) { user in
-                NavigationLink(value: user.toSpaceRoute()) {
-                    HStack(spacing: BiliSpacing.md) {
-                        BiliAvatarView(urlString: user.face, size: 44)
+        VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+            if let relationActionNotice {
+                Text(relationActionNotice)
+                    .biliFont(.meta)
+                    .foregroundStyle(BiliPalette.biliPink)
+                    .padding(.horizontal, BiliSpacing.md)
+                    .padding(.top, BiliSpacing.xs)
+            }
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(user.uname)
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                if user.isMutual {
-                                    Text("互相关注")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Color.primary.opacity(0.08), in: Capsule())
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 260, maximum: 380), spacing: BiliSpacing.md)],
+                spacing: BiliSpacing.md
+            ) {
+                ForEach(users) { user in
+                    HStack(spacing: BiliSpacing.sm) {
+                        NavigationLink(value: user.toSpaceRoute()) {
+                            HStack(spacing: BiliSpacing.md) {
+                                BiliAvatarView(urlString: user.face, size: 44)
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(user.uname)
+                                            .font(.subheadline.weight(.semibold))
+                                            .lineLimit(1)
+                                        if user.isMutual {
+                                            Text("互相关注")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1)
+                                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                        }
+                                    }
+                                    if !user.sign.isEmpty {
+                                        Text(user.sign)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
+                                Spacer()
                             }
-                            if !user.sign.isEmpty {
-                                Text(user.sign)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
+                            .contentShape(Rectangle())
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
+                        .buttonStyle(.plain)
+
+                        if viewModel.activeTab == .followers {
+                            Menu {
+                                Button(role: .destructive) {
+                                    pendingRemoveFollower = user
+                                } label: {
+                                    Label("移除粉丝", systemImage: "person.badge.minus")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .help("粉丝操作")
+                        } else if viewModel.activeTab == .followings {
+                            Menu {
+                                Button {
+                                    Task { await setSpecialFollow(user, isSpecial: true) }
+                                } label: {
+                                    Label("设为特别关注", systemImage: "star.fill")
+                                }
+                                Button {
+                                    Task { await setSpecialFollow(user, isSpecial: false) }
+                                } label: {
+                                    Label("取消特别关注", systemImage: "star.slash")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .help("关注操作")
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                     .padding(10)
                     .biliCardSurface(cornerRadius: BiliRadius.card)
+                    .contextMenu {
+                        if viewModel.activeTab == .followers {
+                            Button(role: .destructive) {
+                                pendingRemoveFollower = user
+                            } label: {
+                                Label("移除粉丝", systemImage: "person.badge.minus")
+                            }
+                        } else if viewModel.activeTab == .followings {
+                            Button {
+                                Task { await setSpecialFollow(user, isSpecial: true) }
+                            } label: {
+                                Label("设为特别关注", systemImage: "star.fill")
+                            }
+                            Button {
+                                Task { await setSpecialFollow(user, isSpecial: false) }
+                            } label: {
+                                Label("取消特别关注", systemImage: "star.slash")
+                            }
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
             }
+            .padding(BiliSpacing.md)
         }
-        .padding(BiliSpacing.md)
+        .confirmationDialog(
+            "确定要移除粉丝「\(pendingRemoveFollower?.uname ?? "")」吗？",
+            isPresented: Binding(
+                get: { pendingRemoveFollower != nil },
+                set: { if !$0 { pendingRemoveFollower = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("移除粉丝", role: .destructive) {
+                if let target = pendingRemoveFollower {
+                    Task { await removeFollower(target) }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("移除后对方将不再关注你，可随时重新关注。")
+        }
+    }
+
+    private func removeFollower(_ user: RelationUserItem) async {
+        do {
+            try await SpaceService(client: viewModel.service.client).modifyRelation(
+                mid: user.mid,
+                action: .removeFollower
+            )
+            viewModel.followers.removeAll { $0.mid == user.mid }
+            relationActionNotice = "已移除粉丝「\(user.uname)」"
+        } catch {
+            relationActionNotice = "移除粉丝失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func setSpecialFollow(_ user: RelationUserItem, isSpecial: Bool) async {
+        do {
+            try await viewModel.service.setSpecialFollow(mid: user.mid, isSpecial: isSpecial)
+            relationActionNotice = isSpecial
+                ? "已将「\(user.uname)」设为特别关注"
+                : "已取消「\(user.uname)」的特别关注"
+        } catch {
+            relationActionNotice = "特别关注操作失败：\(error.localizedDescription)"
+        }
     }
 
     private var medalsGridBody: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: BiliSpacing.md)],
-            spacing: BiliSpacing.md
-        ) {
-            ForEach(viewModel.medals) { medal in
-                NavigationLink(
-                    value: UserSpaceRoute(
-                        mid: medal.targetMid,
-                        name: medal.targetName,
-                        face: ""
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("\(medal.medalName) Lv.\(medal.level)")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(medal.isLighted ? Color.accentColor : Color.secondary)
-                            Spacer()
-                            Text(medal.isLighted ? "已点亮" : "未点亮")
-                                .font(.caption2)
-                                .foregroundStyle(medal.isLighted ? .green : .secondary)
-                        }
-                        HStack {
-                            Text("主播：\(medal.targetName)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        if medal.nextIntimacy > 0 {
-                            ProgressView(
-                                value: min(Double(medal.intimacy), Double(medal.nextIntimacy)),
-                                total: Double(medal.nextIntimacy)
+        VStack(alignment: .leading, spacing: BiliSpacing.sm) {
+            if let medalStatusMessage {
+                Text(medalStatusMessage)
+                    .biliFont(.meta)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, BiliSpacing.md)
+                    .padding(.top, BiliSpacing.xs)
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 240, maximum: 340), spacing: BiliSpacing.md)],
+                spacing: BiliSpacing.md
+            ) {
+                ForEach(viewModel.medals) { medal in
+                    VStack(alignment: .leading, spacing: 8) {
+                        NavigationLink(
+                            value: UserSpaceRoute(
+                                mid: medal.targetMid,
+                                name: medal.targetName,
+                                face: ""
                             )
-                            Text("亲密度 \(medal.intimacy) / \(medal.nextIntimacy)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                        ) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text("\(medal.medalName) Lv.\(medal.level)")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(medal.isLighted ? Color.accentColor : Color.secondary)
+                                    if medal.isWearing {
+                                        Text("佩戴中")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(BiliPalette.biliPink, in: Capsule())
+                                    }
+                                    Spacer()
+                                    Text(medal.isLighted ? "已点亮" : "未点亮")
+                                        .font(.caption2)
+                                        .foregroundStyle(medal.isLighted ? .green : .secondary)
+                                }
+                                HStack {
+                                    Text("主播：\(medal.targetName)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                if medal.nextIntimacy > 0 {
+                                    ProgressView(
+                                        value: min(Double(medal.intimacy), Double(medal.nextIntimacy)),
+                                        total: Double(medal.nextIntimacy)
+                                    )
+                                    Text("亲密度 \(medal.intimacy) / \(medal.nextIntimacy)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider().opacity(0.35)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await toggleWearMedal(medal) }
+                            } label: {
+                                if mutatingMedalId == medal.medalId {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Label(
+                                        medal.isWearing ? "取消佩戴" : "佩戴勋章",
+                                        systemImage: medal.isWearing ? "minus.circle" : "checkmark.seal"
+                                    )
+                                    .font(.caption.weight(.medium))
+                                }
+                            }
+                            .biliGlassButton(prominent: !medal.isWearing)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                            .disabled(mutatingMedalId != nil)
+
+                            Spacer()
+
+                            Button(role: .destructive) {
+                                pendingDeleteMedal = medal
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                                    .font(.caption)
+                            }
+                            .biliGlassButton()
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                            .disabled(mutatingMedalId != nil)
                         }
                     }
                     .padding(12)
                     .biliCardSurface(cornerRadius: BiliRadius.card)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(BiliSpacing.md)
         }
-        .padding(BiliSpacing.md)
+        .alert(
+            "删除粉丝勋章",
+            isPresented: Binding(
+                get: { pendingDeleteMedal != nil },
+                set: { if !$0 { pendingDeleteMedal = nil } }
+            ),
+            presenting: pendingDeleteMedal
+        ) { medal in
+            Button("取消", role: .cancel) {}
+            Button("确认删除", role: .destructive) {
+                Task { await deleteMedal(medal) }
+            }
+        } message: { medal in
+            Text("确定要删除「\(medal.medalName) Lv.\(medal.level)」（\(medal.targetName)）吗？删除后将无法恢复。")
+        }
+    }
+
+    private func toggleWearMedal(_ medal: FansMedalItem) async {
+        guard mutatingMedalId == nil else { return }
+        mutatingMedalId = medal.medalId
+        defer { mutatingMedalId = nil }
+        let extras = LiveRoomExtrasService(client: viewModel.service.client)
+        do {
+            if medal.isWearing {
+                try await extras.takeOffMedal()
+                medalStatusMessage = "已取消佩戴「\(medal.medalName)」"
+            } else {
+                try await extras.wearMedal(medalId: medal.medalId)
+                medalStatusMessage = "已佩戴「\(medal.medalName)」"
+            }
+            if let mid = userMid, mid > 0 {
+                await viewModel.loadActiveTab(mid: mid)
+            }
+        } catch {
+            medalStatusMessage = "操作失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func deleteMedal(_ medal: FansMedalItem) async {
+        guard mutatingMedalId == nil else { return }
+        mutatingMedalId = medal.medalId
+        defer { mutatingMedalId = nil }
+        let extras = LiveRoomExtrasService(client: viewModel.service.client)
+        do {
+            try await extras.deleteMedal(medalId: medal.medalId)
+            medalStatusMessage = "已删除粉丝勋章「\(medal.medalName)」"
+            if let mid = userMid, mid > 0 {
+                await viewModel.loadActiveTab(mid: mid)
+            }
+        } catch {
+            medalStatusMessage = "删除失败：\(error.localizedDescription)"
+        }
     }
 
     private var coinExpView: some View {
@@ -601,8 +829,10 @@ struct AccountCenterScreen: View {
 struct SharePosterSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let item: VideoCardItem
+    var client: BiliClient? = nil
 
     @State private var statusText: String?
+    @State private var isPresentingWhisperShare = false
 
     private var videoURLString: String {
         "\(BiliHost.web)/video/\(item.bvid)"
@@ -638,10 +868,20 @@ struct SharePosterSheetView: View {
                 .biliGlassButton()
                 .buttonBorderShape(.capsule)
 
+                if client != nil {
+                    Button {
+                        isPresentingWhisperShare = true
+                    } label: {
+                        Label("私信好友", systemImage: "paperplane")
+                    }
+                    .biliGlassButton()
+                    .buttonBorderShape(.capsule)
+                }
+
                 Button {
                     exportPosterPNG()
                 } label: {
-                    Label("保存海报 PNG", systemImage: "photo.badge.arrow.down")
+                    Label("保存海报", systemImage: "photo.badge.arrow.down")
                 }
                 .biliGlassButton(prominent: true)
                 .buttonBorderShape(.capsule)
@@ -654,7 +894,26 @@ struct SharePosterSheetView: View {
             }
         }
         .padding(BiliSpacing.lg)
-        .frame(width: 440)
+        .frame(width: 480)
+        .sheet(isPresented: $isPresentingWhisperShare) {
+            if let client {
+                ShareToWhisperSheetView(
+                    client: client,
+                    payload: ShareToWhisperPayload(
+                        shareType: .video,
+                        aid: item.aid,
+                        bvid: item.bvid,
+                        title: item.title,
+                        cover: item.pic,
+                        author: item.owner.name,
+                        shareURL: videoURLString
+                    ),
+                    onSent: { msg in
+                        statusText = msg
+                    }
+                )
+            }
+        }
     }
 
     private var posterCard: some View {
