@@ -158,11 +158,6 @@ public extension View {
     func biliFloatingGlass(cornerRadius: CGFloat = BiliRadius.panel) -> some View {
         modifier(BiliFloatingGlassModifier(cornerRadius: cornerRadius))
     }
-
-    @available(*, deprecated, renamed: "biliCardSurface(cornerRadius:isHovered:)", message: "Content surfaces must use biliCardSurface; floating overlays should use biliFloatingGlass.")
-    func biliGlassPanel(cornerRadius: CGFloat = BiliRadius.card) -> some View {
-        modifier(BiliCardSurfaceModifier(cornerRadius: cornerRadius, isHovered: false))
-    }
 }
 
 /// Clean macOS 26/27 sheet header: title on left, circular glass close button on right.
@@ -197,38 +192,19 @@ public struct BiliSheetHeader: View {
         .padding(.vertical, 13)
     }
 
-    @ViewBuilder
     private var closeButton: some View {
-        if #available(macOS 26, *) {
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .keyboardShortcut(.cancelAction)
-            .accessibilityLabel("关闭")
-            .help("关闭")
-        } else {
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .background(BiliPalette.subtleFill, in: Circle())
-                    .overlay {
-                        Circle()
-                            .strokeBorder(BiliPalette.hairline, lineWidth: 0.6)
-                    }
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            .accessibilityLabel("关闭")
-            .help("关闭")
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Circle())
         }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .keyboardShortcut(.cancelAction)
+        .accessibilityLabel("关闭")
+        .help("关闭")
     }
 }
 

@@ -37,11 +37,7 @@ private struct BiliGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     func body(content: Content) -> some View {
         let highContrast = colorSchemeContrast == .increased
         if variant == .identity {
-            if #available(macOS 26, *) {
-                content.glassEffect(.identity, in: shape)
-            } else {
-                content
-            }
+            content.glassEffect(.identity, in: shape)
         } else if reduceTransparency {
             switch variant {
             case .regular:
@@ -64,9 +60,9 @@ private struct BiliGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
                             .allowsHitTesting(false)
                     }
             case .identity:
-                content
+                content.glassEffect(.identity, in: shape)
             }
-        } else if #available(macOS 26, *) {
+        } else {
             switch variant {
             case .regular:
                 content
@@ -102,42 +98,6 @@ private struct BiliGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
             case .identity:
                 content.glassEffect(.identity, in: shape)
             }
-        } else {
-            switch variant {
-            case .regular:
-                if let tint {
-                    content
-                        .background(
-                            shape.fill(.regularMaterial)
-                                .overlay(shape.fill(tint.opacity(0.14)))
-                        )
-                        .overlay {
-                            if highContrast {
-                                shape
-                                    .strokeBorder(BiliPalette.highContrastBorder, lineWidth: 1.0)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                } else {
-                    content
-                        .background(.regularMaterial, in: shape)
-                        .overlay {
-                            if highContrast {
-                                shape
-                                    .strokeBorder(BiliPalette.highContrastBorder, lineWidth: 1.0)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                }
-            case .clear:
-                content.background {
-                    shape.fill(.ultraThinMaterial)
-                        .overlay(shape.fill(Color.black.opacity(max(dimming, 0.24))))
-                        .overlay(shape.strokeBorder(.white.opacity(highContrast ? 0.48 : 0.22), lineWidth: highContrast ? 1.0 : 0.6))
-                }
-            case .identity:
-                content
-            }
         }
     }
 }
@@ -153,135 +113,28 @@ private struct BiliActiveWindowOpacityModifier: ViewModifier {
     }
 }
 
-private struct BiliGlassIDModifier<ID: Hashable & Sendable>: ViewModifier {
-    let id: ID
-    let namespace: Namespace.ID
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content.glassEffectID(id, in: namespace)
-        } else {
-            content
-        }
-    }
-}
-
-private struct BiliGlassUnionModifier<ID: Hashable & Sendable>: ViewModifier {
-    let id: ID
-    let namespace: Namespace.ID
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content.glassEffectUnion(id: id, namespace: namespace)
-        } else {
-            content
-        }
-    }
-}
-
 private struct BiliGlassTransitionModifier: ViewModifier {
     let style: BiliGlassTransitionStyle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            if reduceMotion {
-                content.glassEffectTransition(.identity)
-            } else {
-                switch style {
-                case .matchedGeometry:
-                    content.glassEffectTransition(.matchedGeometry)
-                case .materialize:
-                    content.glassEffectTransition(.materialize)
-                case .identity:
-                    content.glassEffectTransition(.identity)
-                }
-            }
+        if reduceMotion {
+            content.glassEffectTransition(.identity)
         } else {
-            content
-        }
-    }
-}
-
-private struct BiliScrollEdgeEffectModifier: ViewModifier {
-    let style: BiliScrollEdgeStyle
-    let edges: Edge.Set
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
             switch style {
-            case .automatic:
-                content.scrollEdgeEffectStyle(.automatic, for: edges)
-            case .soft:
-                content.scrollEdgeEffectStyle(.soft, for: edges)
-            case .hard:
-                content.scrollEdgeEffectStyle(.hard, for: edges)
+            case .matchedGeometry:
+                content.glassEffectTransition(.matchedGeometry)
+            case .materialize:
+                content.glassEffectTransition(.materialize)
+            case .identity:
+                content.glassEffectTransition(.identity)
             }
-        } else {
-            content
         }
     }
 }
 
-private struct BiliScrollEdgeEffectHiddenModifier: ViewModifier {
-    let hidden: Bool
-    let edges: Edge.Set
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content.scrollEdgeEffectHidden(hidden, for: edges)
-        } else {
-            content
-        }
-    }
-}
-
-private struct BiliBackgroundExtensionModifier: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content.backgroundExtensionEffect()
-        } else {
-            content
-        }
-    }
-}
-
-private struct BiliConcentricClipModifier: ViewModifier {
-    let fallbackRadius: CGFloat
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content.clipShape(ConcentricRectangle(corners: .concentric(minimum: .fixed(fallbackRadius)), isUniform: true))
-        } else {
-            content.clipShape(RoundedRectangle(cornerRadius: fallbackRadius, style: .continuous))
-        }
-    }
-}
-
-private struct BiliSafeAreaBarModifier<BarContent: View>: ViewModifier {
-    let edge: VerticalEdge
-    let alignment: HorizontalAlignment
-    let spacing: CGFloat?
-    let barContent: () -> BarContent
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content.safeAreaBar(edge: edge, alignment: alignment, spacing: spacing, content: barContent)
-        } else {
-            content.safeAreaInset(edge: edge, alignment: alignment, spacing: spacing, content: barContent)
-        }
-    }
-}
-
-/// Cross-version wrapper for macOS 26+ `GlassEffectContainer`.
+/// Native macOS 26+ `GlassEffectContainer` wrapper.
 public struct BiliGlassGroup<Content: View>: View {
     public let spacing: CGFloat
     private let content: () -> Content
@@ -291,17 +144,12 @@ public struct BiliGlassGroup<Content: View>: View {
         self.content = content
     }
 
-    @ViewBuilder
     public var body: some View {
-        if #available(macOS 26, *) {
-            GlassEffectContainer(spacing: spacing, content: content)
-        } else {
-            content()
-        }
+        GlassEffectContainer(spacing: spacing, content: content)
     }
 }
 
-/// Cross-version toolbar spacer that uses macOS 26+ `ToolbarSpacer` to create distinct Liquid Glass clusters.
+/// Native macOS 26+ `ToolbarSpacer` wrapper for distinct Liquid Glass clusters.
 public struct BiliToolbarSpacer: ToolbarContent {
     public let sizing: BiliToolbarSpacerSizing
 
@@ -311,17 +159,11 @@ public struct BiliToolbarSpacer: ToolbarContent {
 
     @ToolbarContentBuilder
     public var body: some ToolbarContent {
-        if #available(macOS 26, *) {
-            switch sizing {
-            case .fixed:
-                ToolbarSpacer(.fixed)
-            case .flexible:
-                ToolbarSpacer(.flexible)
-            }
-        } else {
-            ToolbarItem(placement: .automatic) {
-                EmptyView()
-            }
+        switch sizing {
+        case .fixed:
+            ToolbarSpacer(.fixed)
+        case .flexible:
+            ToolbarSpacer(.flexible)
         }
     }
 }
@@ -348,23 +190,31 @@ public extension View {
     }
 
     func biliGlassID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
-        modifier(BiliGlassIDModifier(id: id, namespace: namespace))
+        glassEffectID(id, in: namespace)
     }
 
     func biliGlassUnion<ID: Hashable & Sendable>(id: ID, namespace: Namespace.ID) -> some View {
-        modifier(BiliGlassUnionModifier(id: id, namespace: namespace))
+        glassEffectUnion(id: id, namespace: namespace)
     }
 
     func biliGlassTransition(_ style: BiliGlassTransitionStyle) -> some View {
         modifier(BiliGlassTransitionModifier(style: style))
     }
 
+    @ViewBuilder
     func biliScrollEdgeEffect(_ style: BiliScrollEdgeStyle = .soft, for edges: Edge.Set = .all) -> some View {
-        modifier(BiliScrollEdgeEffectModifier(style: style, edges: edges))
+        switch style {
+        case .automatic:
+            scrollEdgeEffectStyle(.automatic, for: edges)
+        case .soft:
+            scrollEdgeEffectStyle(.soft, for: edges)
+        case .hard:
+            scrollEdgeEffectStyle(.hard, for: edges)
+        }
     }
 
     func biliScrollEdgeEffectHidden(_ hidden: Bool = true, for edges: Edge.Set = .all) -> some View {
-        modifier(BiliScrollEdgeEffectHiddenModifier(hidden: hidden, edges: edges))
+        scrollEdgeEffectHidden(hidden, for: edges)
     }
 
     func biliSafeAreaBar<BarContent: View>(
@@ -373,31 +223,23 @@ public extension View {
         spacing: CGFloat? = nil,
         @ViewBuilder content: @escaping () -> BarContent
     ) -> some View {
-        modifier(BiliSafeAreaBarModifier(edge: edge, alignment: alignment, spacing: spacing, barContent: content))
+        safeAreaBar(edge: edge, alignment: alignment, spacing: spacing, content: content)
     }
 
     func biliBackgroundExtension() -> some View {
-        modifier(BiliBackgroundExtensionModifier())
+        backgroundExtensionEffect()
     }
 
     func biliConcentricClip(fallbackRadius: CGFloat = BiliRadius.cardInner) -> some View {
-        modifier(BiliConcentricClipModifier(fallbackRadius: fallbackRadius))
+        clipShape(ConcentricRectangle(corners: .concentric(minimum: .fixed(fallbackRadius)), isUniform: true))
     }
 
     @ViewBuilder
     func biliGlassButton(prominent: Bool = false) -> some View {
-        if #available(macOS 26, *) {
-            if prominent {
-                buttonStyle(.glassProminent)
-            } else {
-                buttonStyle(.glass)
-            }
+        if prominent {
+            buttonStyle(.glassProminent)
         } else {
-            if prominent {
-                buttonStyle(.borderedProminent)
-            } else {
-                buttonStyle(.bordered)
-            }
+            buttonStyle(.glass)
         }
     }
 

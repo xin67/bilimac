@@ -3000,10 +3000,16 @@ struct LiveRoomDetailView: View {
                 }
                 .scrollIndicators(.hidden)
                 .biliScrollEdgeEffect(.soft, for: .all)
-                .modifier(LiveChatAutoPauseScrollModifier(isAutoScrollPaused: Binding(
-                    get: { viewModel.isAutoScrollPaused },
-                    set: { viewModel.isAutoScrollPaused = $0 }
-                )))
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    let maxOffset = max(0, geo.contentSize.height - geo.containerSize.height)
+                    guard maxOffset > 24 else { return true }
+                    return geo.contentOffset.y >= maxOffset - 36
+                } action: { _, isNearBottom in
+                    let shouldPause = !isNearBottom
+                    if viewModel.isAutoScrollPaused != shouldPause {
+                        viewModel.isAutoScrollPaused = shouldPause
+                    }
+                }
                 .onChange(of: viewModel.liveMessages.last?.id) { _, lastID in
                     if let lastID, !viewModel.isAutoScrollPaused {
                         proxy.scrollTo(lastID, anchor: .bottom)
@@ -3505,32 +3511,5 @@ struct LiveRoomDetailView: View {
         }
         .padding(12)
         .frame(width: 300)
-    }
-}
-
-private struct LiveChatAutoPauseScrollModifier: ViewModifier {
-    @Binding var isAutoScrollPaused: Bool
-
-    func body(content: Content) -> some View {
-        if #available(macOS 15.0, *) {
-            content.onScrollGeometryChange(for: Bool.self) { geo in
-                let maxOffset = max(0, geo.contentSize.height - geo.containerSize.height)
-                guard maxOffset > 24 else { return true }
-                return geo.contentOffset.y >= maxOffset - 36
-            } action: { _, isNearBottom in
-                let shouldPause = !isNearBottom
-                if isAutoScrollPaused != shouldPause {
-                    isAutoScrollPaused = shouldPause
-                }
-            }
-        } else {
-            content.simultaneousGesture(
-                DragGesture(minimumDistance: 8).onChanged { _ in
-                    if !isAutoScrollPaused {
-                        isAutoScrollPaused = true
-                    }
-                }
-            )
-        }
     }
 }

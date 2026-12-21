@@ -72,12 +72,14 @@ cat > "$XCASSETS_DIR/Contents.json" <<'JSON'
 }
 JSON
 
-echo "==> [3/5] Compiling BiliMacApp (Release)..."
+echo "==> [3/5] Compiling BiliMacApp (Release, macOS 26+, size-optimized)..."
 swift build -c release \
   --disable-sandbox \
   --cache-path /tmp/spm-cache \
   --config-path /tmp/spm-cfg \
-  --security-path /tmp/spm-sec
+  --security-path /tmp/spm-sec \
+  -Xswiftc -Osize \
+  -Xlinker -dead_strip
 
 RELEASE_BIN="$ROOT_DIR/.build/release/$EXECUTABLE_NAME"
 if [[ ! -x "$RELEASE_BIN" ]]; then
@@ -90,6 +92,7 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$RELEASE_BIN" "$MACOS_DIR/$EXECUTABLE_NAME"
+strip -x "$MACOS_DIR/$EXECUTABLE_NAME"
 chmod +x "$MACOS_DIR/$EXECUTABLE_NAME"
 
 cp "$ICON_WORK_DIR/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
@@ -119,7 +122,7 @@ if [[ -n "$ACTOOL_BIN" ]]; then
   if "$ACTOOL_BIN" "$ROOT_DIR/Resources/Assets.xcassets" \
       --compile "$RESOURCES_DIR" \
       --platform macosx \
-      --minimum-deployment-target 14.0 \
+      --minimum-deployment-target 26.0 \
       --app-icon AppIcon \
       --output-partial-info-plist /tmp/bilimac-asset-info.plist < /dev/null >/dev/null 2>&1; then
     if [[ -f "$RESOURCES_DIR/Assets.car" ]]; then
@@ -170,7 +173,7 @@ ${ICON_NAME_PLIST}
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.entertainment</string>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>26.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>
