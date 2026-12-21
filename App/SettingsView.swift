@@ -81,6 +81,7 @@ struct SettingsView: View {
     @State private var cacheStats: [CacheCategoryStats] = []
     @State private var isLoadingCache = false
     @State private var cacheStatusMessage: String?
+    @State private var cachedGLSLShaderCount: Int = 0
 
     @State private var shutdownTimerService = ShutdownTimerService()
     @State private var isPresentingShutdownTimer = false
@@ -775,8 +776,7 @@ struct SettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            let count = MPVPlaybackEngine.discoverGLSLShaders(in: URL(fileURLWithPath: settings.glslShaderDirectoryPath)).count
-                            Text("\(settings.glslShaderDirectoryPath)（已发现 \(count) 个 .glsl 文件）")
+                            Text("\(settings.glslShaderDirectoryPath)（已发现 \(cachedGLSLShaderCount) 个 .glsl 文件）")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -798,6 +798,19 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: settings.glslShaderDirectoryPath) {
+            let path = settings.glslShaderDirectoryPath
+            guard !path.isEmpty else {
+                cachedGLSLShaderCount = 0
+                return
+            }
+            let count = await Task.detached(priority: .utility) {
+                MPVPlaybackEngine.discoverGLSLShaders(in: URL(fileURLWithPath: path)).count
+            }.value
+            if !Task.isCancelled {
+                cachedGLSLShaderCount = count
+            }
+        }
     }
 
     // MARK: - 5. 播放器设置

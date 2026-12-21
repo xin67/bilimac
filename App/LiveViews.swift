@@ -766,8 +766,12 @@ private struct LiveAllAreasSheetView: View {
     }
 }
 
-private struct LiveRoomCardView: View {
+private struct LiveRoomCardView: View, Equatable {
     let room: LiveRoomCard
+
+    nonisolated static func == (lhs: LiveRoomCardView, rhs: LiveRoomCardView) -> Bool {
+        lhs.room == rhs.room
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BiliSpacing.sm) {
@@ -914,8 +918,10 @@ struct LiveFloatingDanmaku: Identifiable {
 @MainActor
 @Observable
 final class LiveScreenDanmakuController {
-    var activeItems: [LiveFloatingDanmaku] = []
-    private var trackCooldowns: [Int: Date] = [:]
+    var hasActiveItems: Bool = false
+    @ObservationIgnored var activeItems: [LiveFloatingDanmaku] = []
+    @ObservationIgnored private var trackCooldowns: [Int: Date] = [:]
+    @ObservationIgnored private var drainTask: Task<Void, Never>?
     private let maxTracks = 10
 
     func enqueue(_ message: LiveDanmakuChatMessage, speedMultiplier: Double = 1.0) {
@@ -954,11 +960,38 @@ final class LiveScreenDanmakuController {
         if activeItems.count > 60 {
             activeItems.removeFirst(activeItems.count - 60)
         }
+        if !hasActiveItems {
+            hasActiveItems = true
+        }
+        scheduleDrain()
+    }
+
+    private func scheduleDrain() {
+        drainTask?.cancel()
+        guard let maxExpiry = activeItems.map({ $0.startTime.addingTimeInterval($0.duration) }).max() else {
+            if hasActiveItems { hasActiveItems = false }
+            return
+        }
+        let waitSeconds = max(0.2, maxExpiry.timeIntervalSinceNow + 0.15)
+        drainTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(waitSeconds))
+            guard !Task.isCancelled, let self else { return }
+            let now = Date()
+            self.activeItems.removeAll { now.timeIntervalSince($0.startTime) > $0.duration }
+            if self.activeItems.isEmpty {
+                self.hasActiveItems = false
+            } else {
+                self.scheduleDrain()
+            }
+        }
     }
 
     func clear() {
+        drainTask?.cancel()
+        drainTask = nil
         activeItems.removeAll()
         trackCooldowns.removeAll()
+        if hasActiveItems { hasActiveItems = false }
     }
 }
 
@@ -971,37 +1004,35 @@ struct LiveOnScreenDanmakuOverlay: View {
     var topInset: CGFloat = 12
 
     var body: some View {
-        if isEnabled && !controller.activeItems.isEmpty {
+        if isEnabled && controller.hasActiveItems {
             TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-                GeometryReader { geo in
+                Canvas { graphics, size in
+                    guard size.width > 0, size.height > 0 else { return }
                     let now = context.date
-                    let usableHeight = max(80, geo.size.height - topInset)
+                    let usableHeight = max(80, size.height - topInset)
                     let maxY = topInset + usableHeight * max(0.25, min(1.0, areaRatio))
                     let rowHeight = max(24.0, (maxY - topInset) / 10.0)
+                    let shadowColor = Color.black.opacity(0.85)
 
-                    ZStack(alignment: .topLeading) {
-                        ForEach(controller.activeItems) { item in
-                            let elapsed = now.timeIntervalSince(item.startTime)
-                            if elapsed >= 0 && elapsed <= item.duration {
-                                let progress = elapsed / item.duration
-                                let estimatedWidth = CGFloat(item.text.count) * item.fontSize * CGFloat(fontScale) * 0.95 + 24
-                                let startX = geo.size.width + 20
-                                let endX = -estimatedWidth - 20
-                                let xPos = startX + (endX - startX) * progress
-                                let yPos = topInset + CGFloat(item.track) * rowHeight
+                    for item in controller.activeItems {
+                        let elapsed = now.timeIntervalSince(item.startTime)
+                        guard elapsed >= 0 && elapsed <= item.duration else { continue }
+                        let yPos = topInset + CGFloat(item.track) * rowHeight
+                        guard yPos < maxY else { continue }
 
-                                if yPos < maxY {
-                                    Text(item.text)
-                                        .font(.system(size: item.fontSize * CGFloat(fontScale) * 0.72, weight: .semibold))
-                                        .foregroundStyle(item.color)
-                                        .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
-                                        .fixedSize()
-                                        .offset(x: xPos, y: yPos)
-                                }
-                            }
-                        }
+                        let progress = elapsed / item.duration
+                        let scaledSize = item.fontSize * CGFloat(fontScale) * 0.72
+                        let estimatedWidth = CGFloat(item.text.count) * scaledSize * 1.15 + 24
+                        let startX = size.width + 20
+                        let endX = -estimatedWidth - 20
+                        let xPos = startX + (endX - startX) * progress
+                        let font = Font.system(size: scaledSize, weight: .semibold)
+
+                        let shadowText = Text(item.text).font(font).foregroundColor(shadowColor)
+                        graphics.draw(graphics.resolve(shadowText), at: CGPoint(x: xPos, y: yPos + 1), anchor: .topLeading)
+                        let mainText = Text(item.text).font(font).foregroundColor(item.color)
+                        graphics.draw(graphics.resolve(mainText), at: CGPoint(x: xPos, y: yPos), anchor: .topLeading)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
             .opacity(opacity)
@@ -1923,30 +1954,11 @@ struct LiveRoomDetailView: View {
 
                 liveChatInspector
                     .background {
-                        ZStack {
-                            if !reduceTransparency && !viewModel.displayCover.isEmpty {
-                                GeometryReader { geo in
-                                    BiliCachedImage(urlString: viewModel.displayCover, contentMode: .fill, variant: .thumbnail) {
-                                        Color.clear
-                                    }
-                                    .frame(width: geo.size.width, height: geo.size.height)
-                                    .blur(radius: 32)
-                                    .scaleEffect(1.25)
-                                    .opacity(colorScheme == .dark ? 0.16 : 0.10)
-                                    .clipped()
-                                }
-                                .clipped()
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                            }
-                            if reduceTransparency {
-                                Color(nsColor: .controlBackgroundColor)
-                            } else {
-                                Rectangle().fill(.ultraThinMaterial)
-                            }
+                        if reduceTransparency {
+                            Color(nsColor: .controlBackgroundColor)
+                        } else {
+                            Rectangle().fill(.ultraThinMaterial)
                         }
-                        .clipped()
-                        .allowsHitTesting(false)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -2988,11 +3000,10 @@ struct LiveRoomDetailView: View {
                 }
                 .scrollIndicators(.hidden)
                 .biliScrollEdgeEffect(.soft, for: .all)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 6).onChanged { _ in
-                        viewModel.isAutoScrollPaused = true
-                    }
-                )
+                .modifier(LiveChatAutoPauseScrollModifier(isAutoScrollPaused: Binding(
+                    get: { viewModel.isAutoScrollPaused },
+                    set: { viewModel.isAutoScrollPaused = $0 }
+                )))
                 .onChange(of: viewModel.liveMessages.last?.id) { _, lastID in
                     if let lastID, !viewModel.isAutoScrollPaused {
                         proxy.scrollTo(lastID, anchor: .bottom)
@@ -3494,5 +3505,32 @@ struct LiveRoomDetailView: View {
         }
         .padding(12)
         .frame(width: 300)
+    }
+}
+
+private struct LiveChatAutoPauseScrollModifier: ViewModifier {
+    @Binding var isAutoScrollPaused: Bool
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollGeometryChange(for: Bool.self) { geo in
+                let maxOffset = max(0, geo.contentSize.height - geo.containerSize.height)
+                guard maxOffset > 24 else { return true }
+                return geo.contentOffset.y >= maxOffset - 36
+            } action: { _, isNearBottom in
+                let shouldPause = !isNearBottom
+                if isAutoScrollPaused != shouldPause {
+                    isAutoScrollPaused = shouldPause
+                }
+            }
+        } else {
+            content.simultaneousGesture(
+                DragGesture(minimumDistance: 8).onChanged { _ in
+                    if !isAutoScrollPaused {
+                        isAutoScrollPaused = true
+                    }
+                }
+            )
+        }
     }
 }

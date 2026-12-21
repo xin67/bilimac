@@ -3182,6 +3182,7 @@ struct VideoDetailView: View {
     @Environment(PlayerFullscreenState.self) private var fullscreenState
     @Environment(VideoHeroTransitionCoordinator.self) private var heroCoordinator: VideoHeroTransitionCoordinator?
     @AppStorage("bilimac.videoInspectorWidth.v2") private var storedInspectorWidth: Double = 320
+    @State private var liveInspectorWidth: Double? = nil
     @State private var viewModel: VideoDetailViewModel
     @State private var activeSidebarTab: VideoSidebarTab
     @State private var isDescriptionExpanded: Bool
@@ -3231,7 +3232,7 @@ struct VideoDetailView: View {
     var body: some View {
         VideoDetailResponsiveSplitLayout(
             inspectorPresented: isInspectorPresented,
-            desiredInspectorWidth: CGFloat(storedInspectorWidth),
+            desiredInspectorWidth: CGFloat(liveInspectorWidth ?? storedInspectorWidth),
             minInspectorWidth: CGFloat(Self.minInspectorWidth),
             maxInspectorWidth: CGFloat(Self.maxInspectorWidth),
             minPrimaryWidth: 440,
@@ -3310,20 +3311,24 @@ struct VideoDetailView: View {
                 InspectorResizeHandle(
                     onDragChanged: { translationX in
                         if inspectorDragStartWidth == nil {
-                            inspectorDragStartWidth = storedInspectorWidth
+                            inspectorDragStartWidth = liveInspectorWidth ?? storedInspectorWidth
                         }
                         let base = inspectorDragStartWidth ?? storedInspectorWidth
                         let next = min(
                             Self.maxInspectorWidth,
                             max(Self.minInspectorWidth, base - Double(translationX))
                         )
-                        storedInspectorWidth = next
+                        liveInspectorWidth = next
                     },
                     onDragEnded: {
+                        if let finalWidth = liveInspectorWidth {
+                            storedInspectorWidth = finalWidth
+                        }
                         inspectorDragStartWidth = nil
                     },
                     onReset: {
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                            liveInspectorWidth = Self.defaultInspectorWidth
                             storedInspectorWidth = Self.defaultInspectorWidth
                         }
                     }
@@ -4455,9 +4460,12 @@ private struct CompactVideoActionButton: View {
 }
 
 /// Native hover-responsive related video row for the Liquid Glass inspector.
-private struct RelatedVideoSidebarRow: View {
+private struct RelatedVideoSidebarRow: View, Equatable {
     let related: VideoCardItem
-    @State private var isHovered = false
+
+    nonisolated static func == (lhs: RelatedVideoSidebarRow, rhs: RelatedVideoSidebarRow) -> Bool {
+        lhs.related == rhs.related
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -4468,14 +4476,10 @@ private struct RelatedVideoSidebarRow: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 8)
-            .background(
-                isHovered ? BiliPalette.subtleFillHover : Color.clear,
-                in: RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous)
-            )
-            .contentShape(Rectangle())
-            .onHover { hovering in
-                isHovered = hovering
+            .overlay {
+                BiliCardHoverOverlay(cornerRadius: BiliRadius.control)
             }
+            .contentShape(Rectangle())
 
             Divider()
                 .opacity(0.45)

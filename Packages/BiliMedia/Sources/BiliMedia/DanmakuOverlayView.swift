@@ -1,3 +1,6 @@
+import AppKit
+import CoreGraphics
+import CoreText
 import SwiftUI
 
 public struct DanmakuHitResult: Equatable, Sendable {
@@ -148,7 +151,136 @@ public final class DanmakuOverlayController {
     }
 }
 
+private final class DanmakuSpriteEntry: @unchecked Sendable {
+    let cgImage: CGImage
+    let logicalSize: CGSize
+    let scale: CGFloat
+
+    init(cgImage: CGImage, logicalSize: CGSize, scale: CGFloat) {
+        self.cgImage = cgImage
+        self.logicalSize = logicalSize
+        self.scale = scale
+    }
+}
+
+@MainActor
+private final class DanmakuSpriteCache {
+    static let shared = DanmakuSpriteCache()
+    private let cache = NSCache<NSString, DanmakuSpriteEntry>()
+
+    private init() {
+        cache.countLimit = 240
+    }
+
+    func sprite(
+        text: String,
+        fontSize: Double,
+        colorRGB: UInt32,
+        isColorful: Bool,
+        scale: CGFloat
+    ) -> DanmakuSpriteEntry? {
+        let clampedScale = max(1.0, min(3.0, scale.rounded()))
+        let quantizedSize = Int((fontSize * 2.0).rounded())
+        let key = "\(text)|\(quantizedSize)|\(isColorful ? -1 : Int(colorRGB))|\(Int(clampedScale))" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+
+        let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, CGFloat(fontSize), nil)
+        let shadowAttr: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.black.withAlphaComponent(0.75),
+        ]
+        let shadowLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: shadowAttr))
+
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let rawWidth = CGFloat(CTLineGetTypographicBounds(shadowLine, &ascent, &descent, &leading))
+        guard rawWidth > 0 else { return nil }
+
+        let padX: CGFloat = 2
+        let padY: CGFloat = 2
+        let logicalWidth = ceil(rawWidth) + padX * 2 + 2
+        let logicalHeight = ceil(ascent + descent) + padY * 2 + 2
+        let pixelWidth = max(1, Int(ceil(logicalWidth * clampedScale)))
+        let pixelHeight = max(1, Int(ceil(logicalHeight * clampedScale)))
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelWidth,
+            height: pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.scaleBy(x: clampedScale, y: clampedScale)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.setAllowsFontSmoothing(true)
+        ctx.setShouldSmoothFonts(true)
+
+        let baselineY = padY + descent + 1
+
+        ctx.textPosition = CGPoint(x: padX + 1, y: baselineY - 1)
+        CTLineDraw(shadowLine, ctx)
+
+        if isColorful {
+            let whiteAttr: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor.white,
+            ]
+            let mainLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: whiteAttr))
+            ctx.saveGState()
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.textPosition = CGPoint(x: padX, y: baselineY)
+            CTLineDraw(mainLine, ctx)
+            ctx.setBlendMode(.sourceIn)
+            let colors = [
+                CGColor(srgbRed: 1.0, green: 0.42, blue: 0.65, alpha: 1.0),
+                CGColor(srgbRed: 1.0, green: 0.78, blue: 0.32, alpha: 1.0),
+                CGColor(srgbRed: 0.40, green: 0.80, blue: 1.0, alpha: 1.0),
+            ] as CFArray
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.5, 1]) {
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: padX, y: 0),
+                    end: CGPoint(x: padX + rawWidth, y: 0),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+            }
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+        } else {
+            let r = CGFloat((colorRGB >> 16) & 0xFF) / 255.0
+            let g = CGFloat((colorRGB >> 8) & 0xFF) / 255.0
+            let b = CGFloat(colorRGB & 0xFF) / 255.0
+            let mainAttr: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0),
+            ]
+            let mainLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: mainAttr))
+            ctx.textPosition = CGPoint(x: padX, y: baselineY)
+            CTLineDraw(mainLine, ctx)
+        }
+
+        guard let cgImage = ctx.makeImage() else { return nil }
+        let entry = DanmakuSpriteEntry(
+            cgImage: cgImage,
+            logicalSize: CGSize(width: logicalWidth, height: logicalHeight),
+            scale: clampedScale
+        )
+        cache.setObject(entry, forKey: key)
+        return entry
+    }
+}
+
 public struct DanmakuOverlayView: View {
+    @Environment(\.displayScale) private var displayScale
     public let controller: DanmakuOverlayController
     public let config: DanmakuRenderConfig
     public let isPlaying: Bool
@@ -185,88 +317,145 @@ public struct DanmakuOverlayView: View {
                 )
                 guard !snapshot.items.isEmpty else { return }
 
-                let viewportWidth = Double(size.width)
-                let viewportHeight = Double(size.height)
-                let shadowColor = Color.black.opacity(0.75)
-
-                for item in snapshot.items {
-                    let x = item.xPosition(at: snapshot.time, viewportWidth: viewportWidth)
-                    let y = item.resolvedYPosition(at: snapshot.time, viewportHeight: viewportHeight)
-                    let alpha = item.resolvedAlpha(at: snapshot.time)
-                    let font = Font.system(size: item.fontSize, weight: .semibold)
-                    let displayText = item.repeatCount > 1
-                        ? "\(item.entry.text) ×\(item.repeatCount)"
-                        : item.entry.text
-                    let extraWidth = item.repeatCount > 1 ? 30.0 : 0.0
-
+                if let maskImage = maskController?.currentMaskImage {
                     context.drawLayer { layerCtx in
-                        layerCtx.opacity = config.opacity * alpha
-
-                        if let spec = item.entry.advancedSpec, abs(spec.rotationZ) > 0.01 {
-                            layerCtx.translateBy(x: x, y: y)
-                            layerCtx.rotate(by: .degrees(spec.rotationZ))
-                            layerCtx.translateBy(x: -x, y: -y)
-                        }
-
-                        if let selectedID = selectedDanmakuID, item.entry.id == selectedID {
-                            let pillRect = CGRect(
-                                x: x - 6,
-                                y: y - 3,
-                                width: item.estimatedWidth + extraWidth + 12,
-                                height: max(24.0, item.fontSize * 1.35) + 4
-                            )
-                            let pillPath = Path(roundedRect: pillRect, cornerRadius: 8)
-                            layerCtx.fill(pillPath, with: .color(Color.accentColor.opacity(0.28)))
-                            layerCtx.stroke(pillPath, with: .color(Color.accentColor.opacity(0.95)), lineWidth: 1.4)
-                        }
-
-                        let shadowText = Text(displayText)
-                            .font(font)
-                            .foregroundColor(shadowColor)
-                        layerCtx.draw(layerCtx.resolve(shadowText), at: CGPoint(x: x + 1, y: y + 1), anchor: .topLeading)
-
-                        if item.entry.isColorful {
-                            let mainText = Text(displayText)
-                                .font(font)
-                                .foregroundStyle(
-                                    LinearGradient(
-                                        colors: [
-                                            Color(red: 1.0, green: 0.42, blue: 0.65),
-                                            Color(red: 1.0, green: 0.78, blue: 0.32),
-                                            Color(red: 0.40, green: 0.80, blue: 1.0),
-                                        ],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
-                            layerCtx.draw(layerCtx.resolve(mainText), at: CGPoint(x: x, y: y), anchor: .topLeading)
-                        } else {
-                            let mainText = Text(displayText)
-                                .font(font)
-                                .foregroundColor(Self.color(fromRGB: item.entry.colorRGB))
-                            layerCtx.draw(layerCtx.resolve(mainText), at: CGPoint(x: x, y: y), anchor: .topLeading)
-                        }
+                        drawDanmakuItems(snapshot.items, at: snapshot.time, into: &layerCtx, size: size)
+                        applyPortraitMask(maskImage, into: &layerCtx, size: size)
                     }
+                } else {
+                    var mutableCtx = context
+                    drawDanmakuItems(snapshot.items, at: snapshot.time, into: &mutableCtx, size: size)
                 }
-            }
-        }
-        .mask {
-            if let maskImage = maskController?.currentMaskImage {
-                DanmakuPortraitMaskCanvas(
-                    maskImage: maskImage,
-                    isAspectFill: isVideoAspectFill
-                )
-            } else {
-                Color.white
             }
         }
         .allowsHitTesting(false)
     }
 
-    private static func color(fromRGB rgb: UInt32) -> Color {
-        let r = Double((rgb >> 16) & 0xFF) / 255.0
-        let g = Double((rgb >> 8) & 0xFF) / 255.0
-        let b = Double(rgb & 0xFF) / 255.0
-        return Color(red: r, green: g, blue: b)
+    private func drawDanmakuItems(
+        _ items: [ActiveDanmaku],
+        at time: Double,
+        into context: inout GraphicsContext,
+        size: CGSize
+    ) {
+        let viewportWidth = Double(size.width)
+        let viewportHeight = Double(size.height)
+        let spriteCache = DanmakuSpriteCache.shared
+        let scale = displayScale
+
+        for item in items {
+            let x = item.xPosition(at: time, viewportWidth: viewportWidth)
+            let y = item.resolvedYPosition(at: time, viewportHeight: viewportHeight)
+            let alpha = item.resolvedAlpha(at: time)
+            let itemOpacity = config.opacity * alpha
+            guard itemOpacity > 0.005 else { continue }
+
+            let displayText = item.repeatCount > 1
+                ? "\(item.entry.text) ×\(item.repeatCount)"
+                : item.entry.text
+            let extraWidth = item.repeatCount > 1 ? 30.0 : 0.0
+            let rotationZ = item.entry.advancedSpec?.rotationZ ?? 0
+            let needsTransform = abs(rotationZ) > 0.01
+
+            if needsTransform {
+                context.drawLayer { layerCtx in
+                    layerCtx.opacity = itemOpacity
+                    layerCtx.translateBy(x: x, y: y)
+                    layerCtx.rotate(by: .degrees(rotationZ))
+                    layerCtx.translateBy(x: -x, y: -y)
+                    drawSingleItem(
+                        item,
+                        displayText: displayText,
+                        extraWidth: extraWidth,
+                        x: x,
+                        y: y,
+                        spriteCache: spriteCache,
+                        scale: scale,
+                        into: &layerCtx
+                    )
+                }
+            } else {
+                context.opacity = itemOpacity
+                drawSingleItem(
+                    item,
+                    displayText: displayText,
+                    extraWidth: extraWidth,
+                    x: x,
+                    y: y,
+                    spriteCache: spriteCache,
+                    scale: scale,
+                    into: &context
+                )
+            }
+        }
+        context.opacity = 1.0
+    }
+
+    private func drawSingleItem(
+        _ item: ActiveDanmaku,
+        displayText: String,
+        extraWidth: Double,
+        x: Double,
+        y: Double,
+        spriteCache: DanmakuSpriteCache,
+        scale: CGFloat,
+        into context: inout GraphicsContext
+    ) {
+        if let selectedID = selectedDanmakuID, item.entry.id == selectedID {
+            let pillRect = CGRect(
+                x: x - 6,
+                y: y - 3,
+                width: item.estimatedWidth + extraWidth + 12,
+                height: max(24.0, item.fontSize * 1.35) + 4
+            )
+            let pillPath = Path(roundedRect: pillRect, cornerRadius: 8)
+            context.fill(pillPath, with: .color(Color.accentColor.opacity(0.28)))
+            context.stroke(pillPath, with: .color(Color.accentColor.opacity(0.95)), lineWidth: 1.4)
+        }
+
+        if let sprite = spriteCache.sprite(
+            text: displayText,
+            fontSize: item.fontSize,
+            colorRGB: item.entry.colorRGB,
+            isColorful: item.entry.isColorful,
+            scale: scale
+        ) {
+            let resolved = context.resolve(Image(decorative: sprite.cgImage, scale: sprite.scale))
+            context.draw(resolved, at: CGPoint(x: x - 2, y: y - 2), anchor: .topLeading)
+        }
+    }
+
+    private func applyPortraitMask(
+        _ maskImage: CGImage,
+        into context: inout GraphicsContext,
+        size: CGSize
+    ) {
+        let imgW = CGFloat(maskImage.width)
+        let imgH = CGFloat(maskImage.height)
+        guard imgW > 0, imgH > 0 else { return }
+
+        let videoRect = DanmakuPortraitMaskCanvas.fittedVideoRect(
+            containerSize: size,
+            contentAspect: imgW / imgH,
+            isAspectFill: isVideoAspectFill
+        )
+
+        context.blendMode = .destinationIn
+        if !isVideoAspectFill {
+            if videoRect.minX > 0 {
+                context.fill(Path(CGRect(x: 0, y: 0, width: videoRect.minX, height: size.height)), with: .color(.white))
+            }
+            if videoRect.maxX < size.width {
+                context.fill(Path(CGRect(x: videoRect.maxX, y: 0, width: size.width - videoRect.maxX, height: size.height)), with: .color(.white))
+            }
+            if videoRect.minY > 0 {
+                context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: videoRect.minY)), with: .color(.white))
+            }
+            if videoRect.maxY < size.height {
+                context.fill(Path(CGRect(x: 0, y: videoRect.maxY, width: size.width, height: size.height - videoRect.maxY)), with: .color(.white))
+            }
+        }
+        let resolved = context.resolve(Image(decorative: maskImage, scale: 1.0))
+        context.draw(resolved, in: videoRect)
+        context.blendMode = .normal
     }
 }

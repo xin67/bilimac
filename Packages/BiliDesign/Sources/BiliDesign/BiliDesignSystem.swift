@@ -776,7 +776,7 @@ private struct BiliHideEnclosingScrollbarsRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: BiliHideScrollbarsProbeNSView, context: Context) {
-        nsView.hideEnclosingScrollbars()
+        nsView.hideEnclosingScrollbarsIfNeeded()
     }
 }
 
@@ -790,20 +790,23 @@ private final class BiliHideScrollbarsProbeNSView: NSView {
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
-        hideEnclosingScrollbars()
+        hideEnclosingScrollbarsIfNeeded()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        hideEnclosingScrollbars()
+        hideEnclosingScrollbarsIfNeeded()
     }
 
     override func layout() {
         super.layout()
-        hideEnclosingScrollbars()
+        if observedScrollView == nil {
+            hideEnclosingScrollbarsIfNeeded()
+        }
     }
 
-    func hideEnclosingScrollbars() {
+    func hideEnclosingScrollbarsIfNeeded() {
+        if observedScrollView != nil { return }
         guard let scrollView = findEnclosingScrollView() else { return }
         applyHiddenState(to: scrollView)
 

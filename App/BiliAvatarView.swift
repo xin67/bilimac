@@ -170,9 +170,15 @@ private final class BiliImageCacheEvictionTracker: NSObject, NSCacheDelegate, @u
 final class BiliImageCache {
     static let shared = BiliImageCache()
 
+    private final class InFlightEntry {
+        let task: Task<NSImage?, Never>
+        var waiters: Int = 0
+        init(task: Task<NSImage?, Never>) { self.task = task }
+    }
+
     private let memoryCache = NSCache<NSString, NSImage>()
     private let evictionTracker = BiliImageCacheEvictionTracker()
-    private var inFlightTasks: [String: Task<NSImage?, Never>] = [:]
+    private var inFlightTasks: [String: InFlightEntry] = [:]
     private let diskDirectory: URL
     private let session: URLSession
     private var diskBudgetBytes: Int64 = 48 * 1024 * 1024
@@ -181,8 +187,8 @@ final class BiliImageCache {
 
     private init() {
         memoryCache.delegate = evictionTracker
-        memoryCache.countLimit = 240
-        memoryCache.totalCostLimit = 96 * 1024 * 1024 // 96 MB 解码位图缓存，减少滚动往返重复解码
+        memoryCache.countLimit = 360
+        memoryCache.totalCostLimit = 128 * 1024 * 1024 // 128 MB 解码位图缓存，减少滚动往返重复解码
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -213,11 +219,16 @@ final class BiliImageCache {
         diskDirectory
     }
 
+    /// Synchronous RAM lookup by already-resolved CDN key (zero redundant URL resolution).
+    func memoryImage(forResolvedKey key: String) -> NSImage? {
+        guard !key.isEmpty else { return nil }
+        return memoryCache.object(forKey: key as NSString)
+    }
+
     /// Synchronous RAM lookup — called directly in SwiftUI `body` for zero-frame-flicker rendering.
     func memoryImage(for rawURL: String, variant: BiliImageVariant = .card) -> NSImage? {
         let key = variant.resolvedURLString(from: rawURL)
-        guard !key.isEmpty else { return nil }
-        return memoryCache.object(forKey: key as NSString)
+        return memoryImage(forResolvedKey: key)
     }
 
     func storeInMemory(_ image: NSImage, for resolvedKey: String, cost: Int? = nil) {
@@ -255,79 +266,116 @@ final class BiliImageCache {
         return (fallback, approxBytes)
     }
 
-    /// Async lookup: Memory -> Disk -> Network (with in-flight request coalescing & background ImageIO decode).
+    /// Async lookup: Memory -> Disk -> Network (with ref-counted in-flight cancellation & background SHA256/ImageIO decode).
     func loadImage(for rawURL: String, variant: BiliImageVariant = .card) async -> NSImage? {
         let key = variant.resolvedURLString(from: rawURL)
+        return await loadImage(forResolvedKey: key, variant: variant)
+    }
+
+    func loadImage(forResolvedKey key: String, variant: BiliImageVariant = .card) async -> NSImage? {
         guard !key.isEmpty, let url = URL(string: key) else { return nil }
 
         if let mem = memoryCache.object(forKey: key as NSString) {
             return mem
         }
 
+        let entry: InFlightEntry
         if let existing = inFlightTasks[key] {
-            return await existing.value
-        }
+            entry = existing
+        } else {
+            let dir = self.diskDirectory
+            let session = self.session
+            let maxPx = variant.maxDecodedPixelSize
+            let persistToDisk = variant.shouldPersistToDisk
 
-        let fileURL = diskFileURL(for: key)
-        let session = self.session
-        let maxPx = variant.maxDecodedPixelSize
-        let persistToDisk = variant.shouldPersistToDisk
+            let task = Task<NSImage?, Never> {
+                guard !Task.isCancelled else { return nil }
 
-        let task = Task<NSImage?, Never> {
-            // 1. Check disk cache & decode off main actor (only for disk-persisted variants)
-            if persistToDisk {
-                let diskDecoded: (image: NSImage, decodedBytes: Int)? = await Task.detached(priority: .userInitiated) {
-                    guard let data = try? Data(contentsOf: fileURL) else { return nil }
-                    if let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
-                       let modDate = values.contentModificationDate,
-                       Date().timeIntervalSince(modDate) > 6 * 3600 {
-                        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL.path)
+                // 1. Hash disk path & check disk cache off main actor (only for disk-persisted variants)
+                let fileURL: URL? = persistToDisk ? await Task.detached(priority: .userInitiated) {
+                    Self.diskFileURL(for: key, in: dir)
+                }.value : nil
+
+                if let fileURL {
+                    guard !Task.isCancelled else { return nil }
+                    let diskDecoded: (image: NSImage, decodedBytes: Int)? = await Task.detached(priority: .userInitiated) {
+                        guard !Task.isCancelled, let data = try? Data(contentsOf: fileURL) else { return nil }
+                        if let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
+                           let modDate = values.contentModificationDate,
+                           Date().timeIntervalSince(modDate) > 6 * 3600 {
+                            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL.path)
+                        }
+                        guard !Task.isCancelled else { return nil }
+                        return Self.decodeImageOffMainThread(from: data, maxPixelSize: maxPx)
+                    }.value
+                    if let diskDecoded {
+                        self.storeInMemory(diskDecoded.image, for: key, cost: diskDecoded.decodedBytes)
+                        return diskDecoded.image
                     }
-                    return Self.decodeImageOffMainThread(from: data, maxPixelSize: maxPx)
-                }.value
-                if let diskDecoded {
-                    self.storeInMemory(diskDecoded.image, for: key, cost: diskDecoded.decodedBytes)
-                    return diskDecoded.image
                 }
-            }
 
-            // 2. Fetch compressed variant from network with Bilibili Referer + User-Agent
-            var request = URLRequest(url: url)
-            request.setValue(BiliHost.web, forHTTPHeaderField: "Referer")
-            request.setValue(BiliAppCreds.webUserAgent, forHTTPHeaderField: "User-Agent")
+                guard !Task.isCancelled else { return nil }
 
-            do {
-                let (data, response) = try await session.data(for: request)
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                // 2. Fetch compressed variant from network with Bilibili Referer + User-Agent
+                var request = URLRequest(url: url)
+                request.setValue(BiliHost.web, forHTTPHeaderField: "Referer")
+                request.setValue(BiliAppCreds.webUserAgent, forHTTPHeaderField: "User-Agent")
+
+                do {
+                    let (data, response) = try await session.data(for: request)
+                    guard !Task.isCancelled else { return nil }
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        return nil
+                    }
+                    let decoded: (image: NSImage, decodedBytes: Int)? = await Task.detached(priority: .userInitiated) {
+                        guard !Task.isCancelled else { return nil }
+                        return Self.decodeImageOffMainThread(from: data, maxPixelSize: maxPx)
+                    }.value
+                    guard !Task.isCancelled, let decoded else { return nil }
+                    self.storeInMemory(decoded.image, for: key, cost: decoded.decodedBytes)
+
+                    // 仅持久化常规缩略图/封面/头像，且单图超过 1 MB 不落盘，避免磁盘缓存膨胀
+                    if let fileURL, persistToDisk && data.count <= 1024 * 1024 {
+                        Task.detached(priority: .utility) {
+                            try? data.write(to: fileURL, options: .atomic)
+                        }
+                        self.writesSinceLastPrune += 1
+                        if self.writesSinceLastPrune >= 30 {
+                            self.writesSinceLastPrune = 0
+                            self.pruneDiskCacheInBackground(maxAgeDays: 3)
+                        }
+                    }
+                    return decoded.image
+                } catch {
                     return nil
                 }
-                let decoded = await Task.detached(priority: .userInitiated) {
-                    Self.decodeImageOffMainThread(from: data, maxPixelSize: maxPx)
-                }.value
-                guard let decoded else { return nil }
-                self.storeInMemory(decoded.image, for: key, cost: decoded.decodedBytes)
+            }
 
-                // 仅持久化常规缩略图/封面/头像，且单图超过 1 MB 不落盘，避免磁盘缓存膨胀
-                if persistToDisk && data.count <= 1024 * 1024 {
-                    Task.detached(priority: .utility) {
-                        try? data.write(to: fileURL, options: .atomic)
-                    }
-                    self.writesSinceLastPrune += 1
-                    if self.writesSinceLastPrune >= 30 {
-                        self.writesSinceLastPrune = 0
-                        self.pruneDiskCacheInBackground(maxAgeDays: 3)
-                    }
+            let created = InFlightEntry(task: task)
+            inFlightTasks[key] = created
+            entry = created
+        }
+
+        entry.waiters += 1
+        defer {
+            entry.waiters -= 1
+            if entry.waiters <= 0 {
+                if inFlightTasks[key] === entry {
+                    inFlightTasks[key] = nil
                 }
-                return decoded.image
-            } catch {
-                return nil
+                entry.task.cancel()
             }
         }
 
-        inFlightTasks[key] = task
-        let result = await task.value
-        inFlightTasks[key] = nil
-        return result
+        return await withTaskCancellationHandler {
+            await entry.task.value
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if let current = self?.inFlightTasks[key], current.waiters <= 1 {
+                    current.task.cancel()
+                }
+            }
+        }
     }
 
     /// Downloads the raw uncompressed original image bytes without polluting the thumbnail/preview cache.
@@ -417,10 +465,10 @@ final class BiliImageCache {
         }.value
     }
 
-    private func diskFileURL(for resolvedKey: String) -> URL {
+    private nonisolated static func diskFileURL(for resolvedKey: String, in directory: URL) -> URL {
         let digest = SHA256.hash(data: Data(resolvedKey.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return diskDirectory.appendingPathComponent(hex)
+        return directory.appendingPathComponent(hex)
     }
 }
 
@@ -560,8 +608,9 @@ struct BiliCachedImage<Placeholder: View>: View {
     }
 
     var body: some View {
-        let syncMemImage = BiliImageCache.shared.memoryImage(for: urlString, variant: variant)
-        let resolvedImage = loadedImage ?? syncMemImage
+        let key = resolvedKey
+        let syncMemImage = BiliImageCache.shared.memoryImage(forResolvedKey: key)
+        let resolvedImage = syncMemImage ?? loadedImage
         let isImmediateHit = syncMemImage != nil
 
         ZStack {
@@ -575,20 +624,19 @@ struct BiliCachedImage<Placeholder: View>: View {
                     .opacity((isImmediateHit || didFadeIn || reduceMotion) ? 1.0 : 0.0)
             }
         }
-        .task(id: resolvedKey) {
-            guard !resolvedKey.isEmpty else {
-                loadedImage = nil
-                didFadeIn = false
+        .task(id: key) {
+            guard !key.isEmpty else {
+                if loadedImage != nil { loadedImage = nil }
+                if didFadeIn { didFadeIn = false }
                 return
             }
-            if let mem = BiliImageCache.shared.memoryImage(for: urlString, variant: variant) {
-                loadedImage = mem
-                didFadeIn = true
+            // 命中内存缓存时直接返回，不修改 @State，避免滚动复用触发整卡二次重绘
+            if BiliImageCache.shared.memoryImage(forResolvedKey: key) != nil {
                 return
             }
-            loadedImage = nil
-            didFadeIn = false
-            let fetched = await BiliImageCache.shared.loadImage(for: urlString, variant: variant)
+            if loadedImage != nil { loadedImage = nil }
+            if didFadeIn { didFadeIn = false }
+            let fetched = await BiliImageCache.shared.loadImage(forResolvedKey: key, variant: variant)
             guard !Task.isCancelled else { return }
             loadedImage = fetched
             if fetched != nil {
@@ -652,8 +700,10 @@ struct BiliAvatarView: View {
     }
 
     var body: some View {
-        let syncMemImage = BiliImageCache.shared.memoryImage(for: urlString, variant: avatarVariant)
-        let resolvedImage = loadedImage ?? syncMemImage
+        let variant = avatarVariant
+        let key = variant.resolvedURLString(from: urlString)
+        let syncMemImage = BiliImageCache.shared.memoryImage(forResolvedKey: key)
+        let resolvedImage = syncMemImage ?? loadedImage
         let isImmediateHit = syncMemImage != nil
 
         ZStack {
@@ -680,20 +730,18 @@ struct BiliAvatarView: View {
             Circle()
                 .strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
         }
-        .task(id: resolvedKey) {
-            guard !resolvedKey.isEmpty else {
-                loadedImage = nil
-                didFadeIn = false
+        .task(id: key) {
+            guard !key.isEmpty else {
+                if loadedImage != nil { loadedImage = nil }
+                if didFadeIn { didFadeIn = false }
                 return
             }
-            if let cached = BiliImageCache.shared.memoryImage(for: urlString, variant: avatarVariant) {
-                loadedImage = cached
-                didFadeIn = true
+            if BiliImageCache.shared.memoryImage(forResolvedKey: key) != nil {
                 return
             }
-            loadedImage = nil
-            didFadeIn = false
-            let fetched = await BiliImageCache.shared.loadImage(for: urlString, variant: avatarVariant)
+            if loadedImage != nil { loadedImage = nil }
+            if didFadeIn { didFadeIn = false }
+            let fetched = await BiliImageCache.shared.loadImage(forResolvedKey: key, variant: variant)
             guard !Task.isCancelled else { return }
             loadedImage = fetched
             if fetched != nil {

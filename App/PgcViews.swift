@@ -338,9 +338,12 @@ func pgcBadgeBackgroundColor(for badge: String) -> Color {
     return Color.black.opacity(0.72)
 }
 
-struct PgcCardView: View {
-    @State private var isHovered = false
+struct PgcCardView: View, Equatable {
     let item: PgcCardItem
+
+    nonisolated static func == (lhs: PgcCardView, rhs: PgcCardView) -> Bool {
+        lhs.item == rhs.item
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -385,8 +388,10 @@ struct PgcCardView: View {
         }
         .padding(6)
         .frame(maxHeight: .infinity, alignment: .top)
-        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: isHovered)
-        .onHover { isHovered = $0 }
+        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
+        .overlay {
+            BiliCardHoverOverlay(cornerRadius: BiliRadius.card)
+        }
     }
 }
 

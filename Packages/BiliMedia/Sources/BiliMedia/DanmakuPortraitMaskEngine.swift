@@ -250,7 +250,7 @@ public final class DanmakuPortraitMaskController {
         case appleVision
     }
 
-    public private(set) var currentMaskImage: CGImage? = nil
+    @ObservationIgnored public private(set) var currentMaskImage: CGImage? = nil
     public private(set) var activeSource: MaskSource = .inactive
 
     public var statusDescription: String {
@@ -571,7 +571,7 @@ struct DanmakuPortraitMaskCanvas: View {
         .allowsHitTesting(false)
     }
 
-    private static func fittedVideoRect(
+    static func fittedVideoRect(
         containerSize: CGSize,
         contentAspect: CGFloat,
         isAspectFill: Bool

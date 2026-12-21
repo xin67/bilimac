@@ -43,15 +43,20 @@ struct VideoCardActionHandlers {
 /// Lightweight leaf hover highlight overlay so sweeping the pointer during scroll
 /// never invalidates parent card layout or re-evaluates `BiliCachedImage`.
 struct BiliCardHoverOverlay: View {
+    @Environment(\.colorScheme) private var colorScheme
     let cornerRadius: CGFloat
     @State private var isHovered = false
 
     var body: some View {
+        let isDark = colorScheme == .dark
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(Color.white.opacity(isHovered ? 0.22 : 0.0), lineWidth: 0.85)
+            .strokeBorder(
+                (isDark ? Color.white : Color.black).opacity(isHovered ? (isDark ? 0.20 : 0.12) : 0.0),
+                lineWidth: 0.85
+            )
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color.white.opacity(isHovered ? 0.035 : 0.0))
+                    .fill((isDark ? Color.white : Color.black).opacity(isHovered ? (isDark ? 0.035 : 0.025) : 0.0))
             )
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onHover { hovering in
@@ -63,7 +68,13 @@ struct BiliCardHoverOverlay: View {
     }
 }
 
-struct VideoCardView: View {
+struct VideoCardView: View, Equatable {
+    nonisolated static func == (lhs: VideoCardView, rhs: VideoCardView) -> Bool {
+        lhs.item == rhs.item
+            && lhs.badgeText == rhs.badgeText
+            && lhs.rankNumber == rhs.rankNumber
+            && (lhs.coverAnchorBox === rhs.coverAnchorBox)
+    }
     @State private var isShowingBlockConfirm = false
 
     let item: VideoCardItem

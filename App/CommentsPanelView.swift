@@ -2527,9 +2527,10 @@ private final class BiliEmoteImageCache {
     static let shared = BiliEmoteImageCache()
 
     private let resizedCache = NSCache<NSString, NSImage>()
+    private var inFlightTasks: [String: Task<NSImage?, Never>] = [:]
 
     private init() {
-        resizedCache.countLimit = 400
+        resizedCache.countLimit = 480
     }
 
     func cachedResizedImage(url: String, pointHeight: CGFloat) -> NSImage? {
@@ -2542,20 +2543,61 @@ private final class BiliEmoteImageCache {
         if let existing = resizedCache.object(forKey: key as NSString) {
             return existing
         }
-        guard let raw = await BiliImageCache.shared.loadImage(for: url, variant: .thumbnail) else {
-            return nil
+        if let existingTask = inFlightTasks[key] {
+            return await existingTask.value
         }
-        let resized = Self.resize(raw, targetHeight: pointHeight)
-        resizedCache.setObject(resized, forKey: key as NSString)
-        return resized
+        let task = Task<NSImage?, Never> {
+            guard let raw = await BiliImageCache.shared.loadImage(for: url, variant: .thumbnail) else {
+                return nil
+            }
+            let cgImage = raw.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            let srcSize = raw.size
+            let resized: NSImage? = await Task.detached(priority: .userInitiated) {
+                if let cgImage {
+                    return Self.rasterize2x(cgImage: cgImage, targetHeight: pointHeight)
+                }
+                return nil
+            }.value
+            let finalImage = resized ?? Self.fallbackResize(raw, srcSize: srcSize, targetHeight: pointHeight)
+            self.resizedCache.setObject(finalImage, forKey: key as NSString)
+            return finalImage
+        }
+        inFlightTasks[key] = task
+        let result = await task.value
+        inFlightTasks[key] = nil
+        return result
     }
 
     private static func cacheKey(url: String, pointHeight: CGFloat) -> String {
         "\(url)#h\(Int(pointHeight.rounded()))"
     }
 
-    private static func resize(_ source: NSImage, targetHeight: CGFloat) -> NSImage {
-        let srcSize = source.size
+    private nonisolated static func rasterize2x(cgImage: CGImage, targetHeight: CGFloat) -> NSImage? {
+        let ratio = cgImage.height > 0 ? (CGFloat(cgImage.width) / CGFloat(cgImage.height)) : 1.0
+        let clampedRatio = max(0.5, min(ratio, 3.0))
+        let logicalW = max(1, (targetHeight * clampedRatio).rounded())
+        let logicalH = max(1, targetHeight.rounded())
+        let scale: CGFloat = 2.0
+        let pxW = max(1, Int(logicalW * scale))
+        let pxH = max(1, Int(logicalH * scale))
+        guard let ctx = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: pxW, height: pxH))
+        guard let outCG = ctx.makeImage() else { return nil }
+        let img = NSImage(cgImage: outCG, size: NSSize(width: logicalW, height: logicalH))
+        img.isTemplate = false
+        return img
+    }
+
+    private static func fallbackResize(_ source: NSImage, srcSize: NSSize, targetHeight: CGFloat) -> NSImage {
         let ratio = (srcSize.height > 0 && srcSize.width > 0) ? (srcSize.width / srcSize.height) : 1.0
         let clampedRatio = max(0.5, min(ratio, 3.0))
         let targetSize = NSSize(width: (targetHeight * clampedRatio).rounded(), height: targetHeight.rounded())
@@ -2600,28 +2642,22 @@ struct BiliRichEmoteTextView: View {
         pattern: #"@[^\s@:：,，。!！?？]+"#
     )
 
-    private var segments: [Segment] {
-        Self.parseSegments(message: message, emotes: emotes)
+    private final class CachedAttributedBox: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
     }
 
-    private var uniqueEmotes: [ReplyCommentEmote] {
-        var seen = Set<String>()
-        var result: [ReplyCommentEmote] = []
-        for seg in segments {
-            if case let .emote(emote) = seg, seen.insert(emote.url).inserted {
-                result.append(emote)
-            }
-        }
-        return result
-    }
-
-    private var taskKey: String {
-        uniqueEmotes.map(\.url).joined(separator: "|")
-    }
+    @MainActor
+    private static let decoratedCache: NSCache<NSString, CachedAttributedBox> = {
+        let c = NSCache<NSString, CachedAttributedBox>()
+        c.countLimit = 600
+        return c
+    }()
 
     var body: some View {
-        let segs = segments
-        let hasEmotes = segs.contains { if case .emote = $0 { return true }; return false }
+        let segs: [Segment] = (emotes.isEmpty || !message.contains("[")) ? [] : Self.parseSegments(message: message, emotes: emotes)
+        let emotesToLoad = Self.extractUniqueEmotes(from: segs)
+        let hasEmotes = !emotesToLoad.isEmpty
 
         Group {
             if !hasEmotes {
@@ -2634,10 +2670,11 @@ struct BiliRichEmoteTextView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
+                let key = emotesToLoad.map(\.url).joined(separator: "|")
                 buildRichText(from: segs)
                     .fixedSize(horizontal: false, vertical: true)
-                    .task(id: taskKey) { [uniqueEmotes] in
-                        await loadMissingEmotes(uniqueEmotes)
+                    .task(id: key) { [emotesToLoad] in
+                        await loadMissingEmotes(emotesToLoad)
                     }
             }
         }
@@ -2651,6 +2688,18 @@ struct BiliRichEmoteTextView: View {
         })
     }
 
+    private static func extractUniqueEmotes(from segs: [Segment]) -> [ReplyCommentEmote] {
+        guard !segs.isEmpty else { return [] }
+        var seen = Set<String>()
+        var list: [ReplyCommentEmote] = []
+        for seg in segs {
+            if case let .emote(emote) = seg, seen.insert(emote.url).inserted {
+                list.append(emote)
+            }
+        }
+        return list
+    }
+
     private func buildTextSegment(_ str: String) -> Text {
         let attributed = Self.decorateAttributedString(
             str,
@@ -2661,7 +2710,21 @@ struct BiliRichEmoteTextView: View {
             .foregroundStyle(textColor)
     }
 
+    @MainActor
     private static func decorateAttributedString(_ str: String, allowTimestampLinks: Bool) -> AttributedString {
+        guard !str.isEmpty else { return AttributedString() }
+        let hasSpecial = str.contains("@")
+            || str.contains(":")
+            || str.contains("：")
+            || str.contains("BV")
+            || str.contains("http")
+        if !hasSpecial {
+            return AttributedString(str)
+        }
+        let cacheKey = "\(allowTimestampLinks ? 1 : 0)|\(str)" as NSString
+        if let cached = decoratedCache.object(forKey: cacheKey) {
+            return cached.value
+        }
         var attr = AttributedString(str)
         let nsStr = str as NSString
         let fullRange = NSRange(location: 0, length: nsStr.length)
@@ -2721,6 +2784,7 @@ struct BiliRichEmoteTextView: View {
             }
         }
 
+        decoratedCache.setObject(CachedAttributedBox(attr), forKey: cacheKey)
         return attr
     }
 

@@ -91,10 +91,12 @@ final class FeedViewModel {
     }
 
     var visibleItems: [VideoCardItem] {
-        items.filter { item in
+        let blockedSet = settings.blockedUpMidSet
+        let filterRecommended = mode == .recommended
+        return items.filter { item in
             if dismissedIDs.contains(item.id) { return false }
-            if mode == .recommended && settings.shouldFilterFeedItem(item) { return false }
-            if item.owner.mid > 0 && settings.blockedUpMids.contains(item.owner.mid) { return false }
+            if filterRecommended && settings.shouldFilterFeedItem(item) { return false }
+            if item.owner.mid > 0 && blockedSet.contains(item.owner.mid) { return false }
             return true
         }
     }

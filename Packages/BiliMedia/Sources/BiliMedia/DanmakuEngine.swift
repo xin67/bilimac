@@ -455,13 +455,24 @@ public struct DanmakuTrackScheduler: Sendable {
         currentTime: Double
     ) -> Int? {
         let candidateVelocity = (viewportWidth + candidateWidth) / max(candidateDuration, 0.001)
+        var latestIndexPerTrack = [Int](repeating: -1, count: maxTracks)
+        for idx in activeItems.indices {
+            let item = activeItems[idx]
+            guard item.entry.style == .scroll else { continue }
+            let t = item.trackIndex
+            guard t >= 0 && t < maxTracks else { continue }
+            let existingIdx = latestIndexPerTrack[t]
+            if existingIdx < 0 || item.startTime > activeItems[existingIdx].startTime {
+                latestIndexPerTrack[t] = idx
+            }
+        }
 
         for track in 0..<maxTracks {
-            let trackItems = activeItems.filter { $0.entry.style == .scroll && $0.trackIndex == track }
-            guard let latest = trackItems.max(by: { $0.startTime < $1.startTime }) else {
+            let latestIdx = latestIndexPerTrack[track]
+            guard latestIdx >= 0 else {
                 return track
             }
-
+            let latest = activeItems[latestIdx]
             let prevX = latest.xPosition(at: currentTime, viewportWidth: viewportWidth)
             let prevRightEdge = prevX + latest.estimatedWidth
             guard prevRightEdge + Self.horizontalSafetyGap <= viewportWidth else {
@@ -479,8 +490,14 @@ public struct DanmakuTrackScheduler: Sendable {
     }
 
     private func allocateFixedTrack(style: DanmakuStyle, maxTracks: Int) -> Int? {
-        let occupied = Set(activeItems.filter { $0.entry.style == style }.map(\.trackIndex))
-        for track in 0..<maxTracks where !occupied.contains(track) {
+        var occupied = [Bool](repeating: false, count: maxTracks)
+        for item in activeItems where item.entry.style == style {
+            let t = item.trackIndex
+            if t >= 0 && t < maxTracks {
+                occupied[t] = true
+            }
+        }
+        for track in 0..<maxTracks where !occupied[track] {
             return track
         }
         return nil

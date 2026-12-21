@@ -387,8 +387,17 @@ final class AppSettings {
     }
 
     // MARK: - Privacy
+    @ObservationIgnored private var _blockedUpMidSet: Set<Int64> = []
+
+    var blockedUpMidSet: Set<Int64> {
+        _blockedUpMidSet
+    }
+
     var blockedUpMids: [Int64] {
-        didSet { defaults.set(blockedUpMids.map(String.init), forKey: Keys.blockedUpMids) }
+        didSet {
+            _blockedUpMidSet = Set(blockedUpMids)
+            defaults.set(blockedUpMids.map(String.init), forKey: Keys.blockedUpMids)
+        }
     }
     var blockedUpNames: [String: String] {
         didSet { defaults.set(blockedUpNames, forKey: Keys.blockedUpNames) }
@@ -824,7 +833,9 @@ final class AppSettings {
         self.messageUnreadIncludeLike = defaults.object(forKey: Keys.messageUnreadIncludeLike) as? Bool ?? true
         self.messageUnreadIncludeWhisper = defaults.object(forKey: Keys.messageUnreadIncludeWhisper) as? Bool ?? true
 
-        self.blockedUpMids = (defaults.stringArray(forKey: Keys.blockedUpMids) ?? []).compactMap(Int64.init)
+        let loadedBlocked = (defaults.stringArray(forKey: Keys.blockedUpMids) ?? []).compactMap(Int64.init)
+        self.blockedUpMids = loadedBlocked
+        self._blockedUpMidSet = Set(loadedBlocked)
         self.blockedUpNames = (defaults.dictionary(forKey: Keys.blockedUpNames) as? [String: String]) ?? [:]
 
         self.minLikeRatioPercent = defaults.object(forKey: Keys.minLikeRatioPercent) as? Double ?? 0
