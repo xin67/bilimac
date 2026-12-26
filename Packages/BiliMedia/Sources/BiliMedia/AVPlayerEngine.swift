@@ -68,9 +68,8 @@ public final class AVPlayerEngine: PlaybackEngine {
     private var loadGeneration: UInt64 = 0
 
     public func load(_ source: MediaPlaybackSource) async throws {
-        loadGeneration &+= 1
-        let gen = loadGeneration
         shutdown()
+        let gen = loadGeneration
         state = .loading
         pendingStartTime = max(0, source.startTime)
 
@@ -113,7 +112,7 @@ public final class AVPlayerEngine: PlaybackEngine {
             playerItem.preferredForwardBufferDuration = 20.0
             playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = true
 
-            installObservers(for: playerItem)
+            installObservers(for: playerItem, generation: gen)
             player.automaticallyWaitsToMinimizeStalling = true
             player.replaceCurrentItem(with: playerItem)
             player.volume = volume
@@ -165,10 +164,12 @@ public final class AVPlayerEngine: PlaybackEngine {
     }
 
     public func seek(to seconds: Double) async -> Bool {
-        guard player.currentItem != nil else { return false }
+        guard let targetItem = player.currentItem else { return false }
+        let gen = loadGeneration
         let clamped = max(0, seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
         let completed = await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        guard gen == loadGeneration, player.currentItem === targetItem else { return false }
         if completed {
             currentTime = clamped
             if state == .ended {
@@ -179,6 +180,7 @@ public final class AVPlayerEngine: PlaybackEngine {
     }
 
     public func shutdown() {
+        loadGeneration &+= 1
         if let token = timeObserverToken {
             player.removeTimeObserver(token)
             timeObserverToken = nil
@@ -219,11 +221,11 @@ public final class AVPlayerEngine: PlaybackEngine {
         videoSize = .zero
     }
 
-    private func installObservers(for item: AVPlayerItem) {
+    private func installObservers(for item: AVPlayerItem, generation: UInt64) {
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak item] time in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, let item, self.loadGeneration == generation, self.player.currentItem === item else { return }
                 let secs = time.seconds
                 if secs.isFinite && secs >= 0 {
                     self.currentTime = secs
@@ -234,17 +236,18 @@ public final class AVPlayerEngine: PlaybackEngine {
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
             let itemStatus = observedItem.status
             let itemErrorMessage = Self.describePlayerItemError(observedItem, fallbackError: observedItem.error)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            Task { @MainActor [weak self, weak observedItem] in
+                guard let self, let observedItem, self.loadGeneration == generation, self.player.currentItem === observedItem else { return }
                 switch itemStatus {
                 case .readyToPlay:
                     if self.pendingStartTime > 0 {
                         let target = self.pendingStartTime
                         self.pendingStartTime = 0
                         let shouldPlay = self.desiredPlaying
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
+                        Task { @MainActor [weak self, weak observedItem] in
+                            guard let self, let observedItem, self.loadGeneration == generation, self.player.currentItem === observedItem else { return }
                             _ = await self.seek(to: target)
+                            guard self.loadGeneration == generation, self.player.currentItem === observedItem else { return }
                             if shouldPlay && self.desiredPlaying {
                                 self.player.play()
                                 self.player.rate = self.rate
@@ -272,8 +275,8 @@ public final class AVPlayerEngine: PlaybackEngine {
 
         durationObservation = item.observe(\.duration, options: [.initial, .new]) { [weak self] observedItem, _ in
             let secs = observedItem.duration.seconds
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            Task { @MainActor [weak self, weak observedItem] in
+                guard let self, let observedItem, self.loadGeneration == generation, self.player.currentItem === observedItem else { return }
                 if secs.isFinite && secs > 0 {
                     self.duration = secs
                 }
@@ -288,25 +291,26 @@ public final class AVPlayerEngine: PlaybackEngine {
                 guard start.isFinite, dur.isFinite, dur >= 0 else { return nil }
                 return start...(start + dur)
             }
-            Task { @MainActor [weak self] in
-                self?.bufferedRanges = ranges
+            Task { @MainActor [weak self, weak observedItem] in
+                guard let self, let observedItem, self.loadGeneration == generation, self.player.currentItem === observedItem else { return }
+                self.bufferedRanges = ranges
             }
         }
 
         presentationSizeObservation = item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] observedItem, _ in
             let size = observedItem.presentationSize
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            Task { @MainActor [weak self, weak observedItem] in
+                guard let self, let observedItem, self.loadGeneration == generation, self.player.currentItem === observedItem else { return }
                 if size.width > 0 && size.height > 0 {
                     self.videoSize = size
                 }
             }
         }
 
-        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self, weak item] observedPlayer, _ in
             let controlStatus = observedPlayer.timeControlStatus
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, let item, self.loadGeneration == generation, self.player.currentItem === item else { return }
                 switch controlStatus {
                 case .playing:
                     self.state = .playing
@@ -332,9 +336,10 @@ public final class AVPlayerEngine: PlaybackEngine {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self, weak item] _ in
             Task { @MainActor [weak self] in
-                self?.state = .ended
+                guard let self, let item, self.loadGeneration == generation, self.player.currentItem === item else { return }
+                self.state = .ended
             }
         }
 
@@ -342,11 +347,13 @@ public final class AVPlayerEngine: PlaybackEngine {
             forName: .AVPlayerItemFailedToPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak self] notification in
+        ) { [weak self, weak item] notification in
+            guard let item else { return }
             let notifError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             let msg = Self.describePlayerItemError(item, fallbackError: notifError) ?? "AVPlayer failed to play to end"
             Task { @MainActor [weak self] in
-                self?.state = .failed(msg)
+                guard let self, self.loadGeneration == generation, self.player.currentItem === item else { return }
+                self.state = .failed(msg)
             }
         }
     }

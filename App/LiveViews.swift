@@ -783,6 +783,8 @@ private struct LiveAllAreasSheetView: View {
 }
 
 private struct LiveRoomCardView: View, Equatable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
     let room: LiveRoomCard
 
     nonisolated static func == (lhs: LiveRoomCardView, rhs: LiveRoomCardView) -> Bool {
@@ -799,6 +801,21 @@ private struct LiveRoomCardView: View, Equatable {
                             urlString: room.cover,
                             placeholderSymbol: "dot.radiowaves.left.and.right"
                         )
+                        .scaleEffect(isHovered && !reduceMotion ? 1.035 : 1.0)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isHovered)
+                    }
+                    .overlay {
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isHovered ? 0.20 : 0.0),
+                                Color.white.opacity(isHovered ? 0.06 : 0.0),
+                                Color.clear,
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
+                        .allowsHitTesting(false)
                     }
                     .clipped()
 
@@ -807,6 +824,7 @@ private struct LiveRoomCardView: View, Equatable {
                     startPoint: .center,
                     endPoint: .bottom
                 )
+                .allowsHitTesting(false)
 
                 HStack {
                     if !room.areaName.isEmpty {
@@ -825,6 +843,15 @@ private struct LiveRoomCardView: View, Equatable {
                 .padding(8)
             }
             .biliConcentricClip(fallbackRadius: BiliRadius.thumb)
+            .overlay {
+                RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
+                    .strokeBorder(
+                        Color.white.opacity(isHovered ? 0.24 : 0.0),
+                        lineWidth: 0.8
+                    )
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
+                    .allowsHitTesting(false)
+            }
 
             Text(room.title)
                 .biliFont(.cardTitle)
@@ -841,9 +868,12 @@ private struct LiveRoomCardView: View, Equatable {
             }
         }
         .padding(6)
-        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
-        .overlay {
-            BiliCardHoverOverlay(cornerRadius: BiliRadius.card)
+        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: isHovered)
+        .contentShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+        .onHover { hovering in
+            if isHovered != hovering {
+                isHovered = hovering
+            }
         }
     }
 }
@@ -3087,6 +3117,7 @@ struct LiveRoomDetailView: View {
                         contentHeight: geo.contentSize.height
                     )
                 } action: { oldGeo, newGeo in
+                    guard activeInspectorTab == .chat else { return }
                     let isNearBottom = newGeo.maxOffset <= 24 || newGeo.offsetY >= newGeo.maxOffset - 36
                     if isNearBottom {
                         if viewModel.isAutoScrollPaused {

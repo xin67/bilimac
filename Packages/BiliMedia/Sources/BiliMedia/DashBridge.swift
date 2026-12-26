@@ -12,6 +12,7 @@ public protocol MediaByteFetching: Sendable {
 }
 
 public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
+    private static let maxSingleFetchBytes = 24 * 1024 * 1024
     private let session: URLSession
     /// Tracks the last CDN host that succeeded quickly so subsequent segments try it first.
     private let stickyFastHost = OSAllocatedUnfairLock<String?>(initialState: nil)
@@ -71,6 +72,10 @@ public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
                     continue
                 }
                 if http.statusCode == 206 {
+                    if data.count > Self.maxSingleFetchBytes {
+                        lastError = BiliMediaError.upstreamFailed("Upstream HTTP 206 body (\(data.count) bytes) exceeds limit for \(url.host ?? "cdn")")
+                        continue
+                    }
                     if byteRange.count > 0 && data.isEmpty {
                         lastError = BiliMediaError.upstreamFailed("Upstream HTTP 206 returned empty body for \(url.host ?? "cdn")")
                         continue
@@ -91,6 +96,10 @@ public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
                     return data
                 }
                 if http.statusCode == 200 {
+                    if data.count > Self.maxSingleFetchBytes || http.expectedContentLength > Int64(Self.maxSingleFetchBytes) {
+                        lastError = BiliMediaError.upstreamFailed("Upstream HTTP 200 body (\(data.count) bytes) exceeds limit for \(url.host ?? "cdn")")
+                        continue
+                    }
                     let start = Int(byteRange.lower)
                     let end = Int(byteRange.upper)
                     guard start >= 0 && start < data.count else {
@@ -147,6 +156,7 @@ public final class DashBridge: Sendable {
         var sessionGeneration: UInt64 = 0
         var listener: NWListener?
         var port: UInt16?
+        var pendingStartResume: (@Sendable (Result<UInt16, Error>) -> Void)?
         var session: BridgeSession?
         var connections: [UUID: NWConnection] = [:]
         var tasks: [UUID: Task<Void, Never>] = [:]
@@ -326,14 +336,30 @@ public final class DashBridge: Sendable {
 
         let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
             let resumed = OSAllocatedUnfairLock(initialState: false)
-            let resumeOnce: @Sendable (Result<UInt16, Error>) -> Void = { result in
+            let resumeOnce: @Sendable (Result<UInt16, Error>) -> Void = { [weak self] result in
                 let shouldResume = resumed.withLock { already -> Bool in
                     if already { return false }
                     already = true
                     return true
                 }
                 guard shouldResume else { return }
+                self?.state.withLock { st in
+                    if st.sessionGeneration == gen {
+                        st.pendingStartResume = nil
+                    }
+                }
                 continuation.resume(with: result)
+            }
+
+            let registeredStart = state.withLock { st -> Bool in
+                guard !st.isClosed, st.sessionGeneration == gen else { return false }
+                st.pendingStartResume = resumeOnce
+                return true
+            }
+            guard registeredStart else {
+                listener.cancel()
+                resumeOnce(.failure(CancellationError()))
+                return
             }
 
             listener.stateUpdateHandler = { [weak self] newState in
@@ -383,16 +409,18 @@ public final class DashBridge: Sendable {
     }
 
     public func close() {
-        let resources: (NWListener?, [NWConnection], [Task<Void, Never>], [Task<Data, Error>]) = state.withLock { st in
+        let resources: (NWListener?, [NWConnection], [Task<Void, Never>], [Task<Data, Error>], (@Sendable (Result<UInt16, Error>) -> Void)?) = state.withLock { st in
             st.isClosed = true
             st.sessionGeneration &+= 1
             let listener = st.listener
             let connections = Array(st.connections.values)
             let tasks = Array(st.tasks.values)
             let prefetches = Array(st.inFlightPrefetches.values)
+            let pendingStartResume = st.pendingStartResume
             st.listener = nil
             st.port = nil
             st.session = nil
+            st.pendingStartResume = nil
             st.connections.removeAll()
             st.tasks.removeAll()
             st.initCache.removeAll()
@@ -400,9 +428,10 @@ public final class DashBridge: Sendable {
             st.segmentCacheOrder.removeAll()
             st.segmentCacheBytes = 0
             st.inFlightPrefetches.removeAll()
-            return (listener, connections, tasks, prefetches)
+            return (listener, connections, tasks, prefetches, pendingStartResume)
         }
 
+        resources.4?(.failure(CancellationError()))
         resources.0?.stateUpdateHandler = nil
         resources.0?.newConnectionHandler = nil
         resources.0?.cancel()
@@ -802,7 +831,10 @@ public final class DashBridge: Sendable {
             return
         }
 
-        if let cacheKey, let cached = state.withLock({ $0.initCache[cacheKey] }) {
+        if let cacheKey, let cached = state.withLock({ st -> Data? in
+            guard !st.isClosed, st.sessionGeneration == generation else { return nil }
+            return st.initCache[cacheKey]
+        }) {
             let sliced = Self.sliceData(cached, lower: requestedRange.lower, upper: requestedRange.upper)
             sendMediaResponse(
                 body: sliced,
@@ -816,7 +848,10 @@ public final class DashBridge: Sendable {
             return
         }
 
-        if let segmentKey, let cachedSegment = state.withLock({ $0.segmentCache[segmentKey] }) {
+        if let segmentKey, let cachedSegment = state.withLock({ st -> Data? in
+            guard !st.isClosed, st.sessionGeneration == generation else { return nil }
+            return st.segmentCache[segmentKey]
+        }) {
             let sliced = Self.sliceData(cachedSegment, lower: requestedRange.lower, upper: requestedRange.upper)
             sendMediaResponse(
                 body: sliced,
@@ -831,7 +866,10 @@ public final class DashBridge: Sendable {
         }
 
         let inFlightTask: Task<Data, Error>? = segmentKey.flatMap { key in
-            state.withLock { $0.inFlightPrefetches[key] }
+            state.withLock { st -> Task<Data, Error>? in
+                guard !st.isClosed, st.sessionGeneration == generation else { return nil }
+                return st.inFlightPrefetches[key]
+            }
         }
 
         let taskID = UUID()

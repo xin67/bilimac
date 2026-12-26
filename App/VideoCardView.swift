@@ -40,31 +40,42 @@ struct VideoCardActionHandlers {
     var onBlockOwner: ((VideoCardItem) -> Void)?
 }
 
-/// Lightweight leaf hover highlight overlay so sweeping the pointer during scroll
-/// never invalidates parent card layout or re-evaluates `BiliCachedImage`.
-struct BiliCardHoverOverlay: View {
+/// Hover highlight modifier that attaches `.onHover` to the interactive card container
+/// while keeping the highlight stroke/fill non-hit-testing so clicks and `NavigationLink`s pass through.
+private struct BiliCardHoverHighlightModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let cornerRadius: CGFloat
     @State private var isHovered = false
 
-    var body: some View {
+    func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(
-                (isDark ? Color.white : Color.black).opacity(isHovered ? (isDark ? 0.20 : 0.12) : 0.0),
-                lineWidth: 0.85
-            )
-            .background(
+        content
+            .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill((isDark ? Color.white : Color.black).opacity(isHovered ? (isDark ? 0.035 : 0.025) : 0.0))
-            )
+                    .strokeBorder(
+                        (isDark ? Color.white : Color.black).opacity(isHovered ? (isDark ? 0.20 : 0.12) : 0.0),
+                        lineWidth: 0.85
+                    )
+                    .background(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill((isDark ? Color.white : Color.black).opacity(isHovered ? (isDark ? 0.035 : 0.025) : 0.0))
+                    )
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isHovered)
+                    .allowsHitTesting(false)
+            }
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onHover { hovering in
                 if isHovered != hovering {
                     isHovered = hovering
                 }
             }
-            .allowsHitTesting(false)
+    }
+}
+
+extension View {
+    func biliCardHoverHighlight(cornerRadius: CGFloat) -> some View {
+        modifier(BiliCardHoverHighlightModifier(cornerRadius: cornerRadius))
     }
 }
 
@@ -128,7 +139,7 @@ struct VideoCardView: View, Equatable {
                     coverPlaceholder(symbol: "play.rectangle")
                 }
                 .scaleEffect(isHovered && !reduceMotion ? 1.035 : 1.0)
-                .animation(.easeOut(duration: 0.22), value: isHovered)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isHovered)
             }
             .overlay {
                 // 鼠标悬停时的柔和液态玻璃高光扫过层
@@ -141,7 +152,7 @@ struct VideoCardView: View, Equatable {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
-                .animation(.easeOut(duration: 0.20), value: isHovered)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
                 .allowsHitTesting(false)
             }
             .overlay(alignment: .topLeading) {
@@ -175,7 +186,7 @@ struct VideoCardView: View, Equatable {
                     Color.white.opacity(isHovered ? 0.24 : 0.0),
                     lineWidth: 0.8
                 )
-                .animation(.easeOut(duration: 0.20), value: isHovered)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
                 .allowsHitTesting(false)
             }
             .background {

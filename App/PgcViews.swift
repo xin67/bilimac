@@ -36,12 +36,12 @@ final class PgcFeedViewModel {
     }
     private var cachedPages: [String: CachedPgcPage] = [:]
 
-    private func cacheKey(mode: PgcFeedMode, seasonType: PgcSeasonType) -> String {
+    private func cacheKey(mode: PgcFeedMode, seasonType: PgcSeasonType, userMid: Int64?) -> String {
         switch mode {
         case .index: return "index_\(seasonType.rawValue)"
         case .timeline: return "timeline"
-        case .followAnime: return "follow_anime"
-        case .followCinema: return "follow_cinema"
+        case .followAnime: return "follow_anime_\(userMid ?? 0)"
+        case .followCinema: return "follow_cinema_\(userMid ?? 0)"
         }
     }
 
@@ -55,7 +55,7 @@ final class PgcFeedViewModel {
     }
 
     func switchSelection(userMid: Int64?) async {
-        let key = cacheKey(mode: mode, seasonType: selectedSeasonType)
+        let key = cacheKey(mode: mode, seasonType: selectedSeasonType, userMid: userMid)
         if let cached = cachedPages[key] {
             requestGeneration += 1
             isLoading = false
@@ -117,7 +117,7 @@ final class PgcFeedViewModel {
                 items = page.items
                 hasMore = page.hasMore
             }
-            let key = cacheKey(mode: targetMode, seasonType: targetSeasonType)
+            let key = cacheKey(mode: targetMode, seasonType: targetSeasonType, userMid: userMid)
             cachedPages[key] = CachedPgcPage(items: items, page: 1, hasMore: hasMore)
         } catch {
             guard gen == requestGeneration else { return }
@@ -172,7 +172,7 @@ final class PgcFeedViewModel {
             }
             currentPage = nextPage
             hasMore = nextHasMore && !newItems.isEmpty
-            let key = cacheKey(mode: targetMode, seasonType: targetSeasonType)
+            let key = cacheKey(mode: targetMode, seasonType: targetSeasonType, userMid: userMid)
             cachedPages[key] = CachedPgcPage(items: items, page: currentPage, hasMore: hasMore)
         } catch {
             errorMessage = error.localizedDescription
@@ -348,6 +348,8 @@ func pgcBadgeBackgroundColor(for badge: String) -> Color {
 }
 
 struct PgcCardView: View, Equatable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
     let item: PgcCardItem
 
     nonisolated static func == (lhs: PgcCardView, rhs: PgcCardView) -> Bool {
@@ -357,10 +359,38 @@ struct PgcCardView: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topTrailing) {
-                BiliCachedImage(urlString: item.cover)
+                Color.clear
                     .aspectRatio(3 / 4, contentMode: .fit)
                     .frame(maxWidth: .infinity)
+                    .overlay {
+                        BiliCachedImage(urlString: item.cover)
+                            .scaleEffect(isHovered && !reduceMotion ? 1.035 : 1.0)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isHovered)
+                    }
+                    .overlay {
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isHovered ? 0.20 : 0.0),
+                                Color.white.opacity(isHovered ? 0.06 : 0.0),
+                                Color.clear,
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
+                        .allowsHitTesting(false)
+                    }
+                    .clipped()
                     .biliConcentricClip(fallbackRadius: BiliRadius.cardInner)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: BiliRadius.cardInner, style: .continuous)
+                            .strokeBorder(
+                                Color.white.opacity(isHovered ? 0.24 : 0.0),
+                                lineWidth: 0.8
+                            )
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
+                            .allowsHitTesting(false)
+                    }
 
                 if !item.badge.isEmpty {
                     Text(item.badge)
@@ -397,9 +427,12 @@ struct PgcCardView: View, Equatable {
         }
         .padding(6)
         .frame(maxHeight: .infinity, alignment: .top)
-        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
-        .overlay {
-            BiliCardHoverOverlay(cornerRadius: BiliRadius.card)
+        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: isHovered)
+        .contentShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+        .onHover { hovering in
+            if isHovered != hovering {
+                isHovered = hovering
+            }
         }
     }
 }

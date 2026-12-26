@@ -1309,9 +1309,7 @@ struct DynamicItemCardView: View {
         }
         .padding(BiliSpacing.md)
         .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
-        .overlay {
-            BiliCardHoverOverlay(cornerRadius: BiliRadius.card)
-        }
+        .biliCardHoverHighlight(cornerRadius: BiliRadius.card)
         .sheet(item: $previewMedia) { media in
             DynamicMediaPreviewSheetView(media: media)
         }

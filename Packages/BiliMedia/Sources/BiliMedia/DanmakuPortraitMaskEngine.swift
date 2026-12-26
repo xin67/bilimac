@@ -171,6 +171,8 @@ final class BiliWebmaskArchive: @unchecked Sendable {
         return results
     }
 
+    private static let maxDecompressedSegmentBytes = 32 * 1024 * 1024
+
     private static func gunzip(_ data: Data) -> Data? {
         guard !data.isEmpty else { return nil }
         var stream = z_stream()
@@ -186,6 +188,7 @@ final class BiliWebmaskArchive: @unchecked Sendable {
         var output = Data()
         let chunkSize = 32_768
         var buffer = [UInt8](repeating: 0, count: chunkSize)
+        var exceededLimit = false
 
         let result: Int32 = data.withUnsafeBytes { rawBuf in
             guard let baseAddress = rawBuf.bindMemory(to: Bytef.self).baseAddress else {
@@ -203,12 +206,17 @@ final class BiliWebmaskArchive: @unchecked Sendable {
                 }
                 let produced = chunkSize - Int(stream.avail_out)
                 if produced > 0 {
+                    if output.count + produced > maxDecompressedSegmentBytes {
+                        exceededLimit = true
+                        return Z_BUF_ERROR
+                    }
                     output.append(contentsOf: buffer[0..<produced])
                 }
             }
             return status
         }
 
+        guard !exceededLimit else { return nil }
         return (result == Z_STREAM_END || !output.isEmpty) ? output : nil
     }
 
@@ -327,11 +335,17 @@ public final class DanmakuPortraitMaskController {
                 let gen = generation
                 webmaskDownloadTask = Task { [weak self] in
                     let archive: BiliWebmaskArchive? = await Task.detached(priority: .utility) {
+                        let maxDownloadBytes = 16 * 1024 * 1024
                         var request = URLRequest(url: url)
                         request.timeoutInterval = 15
-                        guard let (data, _) = try? await URLSession.shared.data(for: request) else {
+                        guard let (data, response) = try? await URLSession.shared.data(for: request) else {
                             return nil
                         }
+                        if let http = response as? HTTPURLResponse {
+                            guard (200...299).contains(http.statusCode) else { return nil }
+                            if http.expectedContentLength > Int64(maxDownloadBytes) { return nil }
+                        }
+                        guard data.count <= maxDownloadBytes else { return nil }
                         return BiliWebmaskArchive(data: data, fps: webmaskFPS)
                     }.value
                     guard !Task.isCancelled, let self, self.isEnabled, self.generation == gen else { return }
@@ -516,6 +530,13 @@ public final class DanmakuPortraitMaskController {
         var rect = NSRect(origin: .zero, size: nsImage.size)
         if rect.width <= 0 || rect.height <= 0 {
             rect = NSRect(x: 0, y: 0, width: 320, height: 180)
+        } else {
+            let maxDim: CGFloat = 1024
+            let longest = max(rect.width, rect.height)
+            if longest > maxDim {
+                let scale = maxDim / longest
+                rect = NSRect(x: 0, y: 0, width: (rect.width * scale).rounded(), height: (rect.height * scale).rounded())
+            }
         }
         return nsImage.cgImage(forProposedRect: &rect, context: nil, hints: nil)
     }

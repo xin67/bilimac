@@ -74,10 +74,17 @@ final class VideoshotPreviewController {
     }
 
     private func resolveCell(at seconds: Double, duration: Double) -> ResolvedCell? {
-        guard let info = shotInfo, !info.images.isEmpty else { return nil }
+        guard let info = shotInfo,
+              !info.images.isEmpty,
+              info.imgXLen > 0,
+              info.imgYLen > 0,
+              info.imgXSize > 0,
+              info.imgYSize > 0 else {
+            return nil
+        }
 
         let safeSeconds = max(0, seconds)
-        let perSheet = max(1, info.imgXLen * info.imgYLen)
+        let perSheet = info.imgXLen * info.imgYLen
         let maxFrames = info.images.count * perSheet
 
         let frameIndex: Int

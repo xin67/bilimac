@@ -1406,8 +1406,12 @@ final class VideoDetailViewModel {
         }
         let handlers = NowPlayingCommandHandlers(
             onPlay: { [weak self] in
-                self?.activeEngine.play()
-                self?.pushNowPlayingMetadata()
+                guard let self else { return }
+                if self.activeEngine.state == .ended {
+                    self.hasHandledPlaybackEnd = false
+                }
+                self.activeEngine.play()
+                self.pushNowPlayingMetadata()
             },
             onPause: { [weak self] in
                 self?.activeEngine.pause()
@@ -1789,39 +1793,45 @@ final class VideoDetailViewModel {
         videoshotLoadTask?.cancel()
         videoshotLoadTask = Task { [weak self] in
             await self?.loadVideoshot(bvid: bvid, cid: cid)
-            await self?.loadPlayerExtras(bvid: bvid, cid: cid)
-            await self?.loadHighEnergyCurve(aid: aid, bvid: bvid, cid: cid)
-            if let self {
-                let m22 = PlayerM22Service(client: self.client)
-                if let online = try? await m22.fetchOnlineWatching(bvid: bvid, cid: cid) {
-                    self.onlineWatchingInfo = online
+            guard !Task.isCancelled, let self, self.playbackLoadGeneration == generation else { return }
+            await self.loadPlayerExtras(bvid: bvid, cid: cid)
+            guard !Task.isCancelled, self.playbackLoadGeneration == generation else { return }
+            await self.loadHighEnergyCurve(aid: aid, bvid: bvid, cid: cid)
+            guard !Task.isCancelled, self.playbackLoadGeneration == generation else { return }
+            let m22 = PlayerM22Service(client: self.client)
+            if let online = try? await m22.fetchOnlineWatching(bvid: bvid, cid: cid) {
+                guard !Task.isCancelled, self.playbackLoadGeneration == generation else { return }
+                self.onlineWatchingInfo = online
+            }
+            if let argue = try? await m22.fetchVideoArgueInfo(bvid: bvid) {
+                guard !Task.isCancelled, self.playbackLoadGeneration == generation else { return }
+                self.videoArgueInfo = argue
+            }
+            if self.settings.danmakuMaskEnabled,
+               let mask = try? await m22.fetchDanmakuMaskMetadata(bvid: bvid, cid: cid) {
+                guard !Task.isCancelled, self.playbackLoadGeneration == generation else { return }
+                self.danmakuMaskInfo = mask
+            }
+            guard !Task.isCancelled, self.playbackLoadGeneration == generation else { return }
+            self.syncDanmakuPortraitMask()
+            if self.interactiveGraphVersion == 0,
+               let meta = try? await m22.fetchInteractiveGraphMetadata(bvid: bvid, cid: cid),
+               meta.graphVersion > 0 {
+                guard !Task.isCancelled, self.playbackLoadGeneration == generation else { return }
+                self.interactiveGraphVersion = meta.graphVersion
+                if self.currentInteractiveEdgeId == 0 {
+                    self.currentInteractiveEdgeId = meta.currentNodeId
                 }
-                if let argue = try? await m22.fetchVideoArgueInfo(bvid: bvid) {
-                    self.videoArgueInfo = argue
-                }
-                if self.settings.danmakuMaskEnabled,
-                   let mask = try? await m22.fetchDanmakuMaskMetadata(bvid: bvid, cid: cid) {
-                    self.danmakuMaskInfo = mask
-                }
-                self.syncDanmakuPortraitMask()
-                if self.interactiveGraphVersion == 0,
-                   let meta = try? await m22.fetchInteractiveGraphMetadata(bvid: bvid, cid: cid),
-                   meta.graphVersion > 0 {
-                    self.interactiveGraphVersion = meta.graphVersion
-                    if self.currentInteractiveEdgeId == 0 {
-                        self.currentInteractiveEdgeId = meta.currentNodeId
-                    }
-                }
-                if self.interactiveGraphVersion > 0,
-                   let edge = try? await m22.fetchInteractiveEdgeInfo(
-                       bvid: bvid,
-                       graphVersion: self.interactiveGraphVersion,
-                       edgeId: self.currentInteractiveEdgeId
-                   ),
-                   !edge.choices.isEmpty {
-                    guard !Task.isCancelled, self.selectedPage?.cid == cid || self.detail?.cid == cid else { return }
-                    self.pendingInteractiveEdge = edge
-                }
+            }
+            if self.interactiveGraphVersion > 0,
+               let edge = try? await m22.fetchInteractiveEdgeInfo(
+                   bvid: bvid,
+                   graphVersion: self.interactiveGraphVersion,
+                   edgeId: self.currentInteractiveEdgeId
+               ),
+               !edge.choices.isEmpty {
+                guard !Task.isCancelled, self.playbackLoadGeneration == generation else { return }
+                self.pendingInteractiveEdge = edge
             }
         }
         initialDanmakuLoadTask?.cancel()
@@ -4506,10 +4516,7 @@ private struct RelatedVideoSidebarRow: View, Equatable {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 8)
-            .overlay {
-                BiliCardHoverOverlay(cornerRadius: BiliRadius.control)
-            }
-            .contentShape(Rectangle())
+            .biliCardHoverHighlight(cornerRadius: BiliRadius.control)
 
             Divider()
                 .opacity(0.45)
