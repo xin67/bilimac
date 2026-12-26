@@ -110,13 +110,13 @@ struct PgcTimelineView: View {
                                 Text(day.isToday ? "今天" : day.weekdayLabel)
                                     .fontWeight(isSelected ? .semibold : .regular)
                                 Text(day.date)
-                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(isSelected ? Color.biliThemeAccent : Color.secondary)
                             }
                             .biliFont(.controlLabel)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(
-                                isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05),
+                                isSelected ? Color.biliThemeAccent.opacity(0.18) : Color.primary.opacity(0.05),
                                 in: Capsule()
                             )
                         }
@@ -141,10 +141,10 @@ struct PgcTimelineView: View {
                     if !ep.pubTime.isEmpty {
                         Text(ep.pubTime)
                             .biliFont(.metric)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.biliThemeAccent)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .background(Color.biliThemeAccent.opacity(0.14), in: Capsule())
                     }
                     if ep.isFollowed {
                         Text("已追")

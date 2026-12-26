@@ -756,8 +756,11 @@ final class VideoDetailViewModel {
 
     func selectQuality(_ qn: Int, persist: Bool = true) {
         let preferenceChanged = persist && preferredQuality != qn
-        guard selectedQuality != qn || preferenceChanged else { return }
-        selectedQuality = qn
+        let isAutoRequest = qn == AppSettings.autoQualityQN
+        guard selectedQuality != qn || preferenceChanged || isAutoRequest else { return }
+        if !isAutoRequest {
+            selectedQuality = qn
+        }
         if persist {
             preferredQuality = qn
             settings.defaultQuality = qn
@@ -1510,19 +1513,13 @@ final class VideoDetailViewModel {
             interactiveEdgeInfo = pending
         }
 
-        let allowSkipIntroOutro = !settings.skipIntroOutroOnlyForBangumi || seedItem.epId > 0 || pgcType > 0
-        let reachedSkipOutro = allowSkipIntroOutro
-            && settings.skipOutroSeconds > 0
-            && effectiveDuration > Double(settings.skipOutroSeconds) + 30
-            && playing
-            && currentTime >= effectiveDuration - Double(settings.skipOutroSeconds)
-        let reachedEnd = activeEngine.state == .ended || reachedSkipOutro
+        let reachedEnd = activeEngine.state == .ended
         if reachedEnd && !hasHandledPlaybackEnd && !isLoadingStream {
             if interactiveEdgeInfo != nil {
                 activeEngine.pause()
                 return
             }
-            if await handlePlaybackEnd(reachedSkipOutro: reachedSkipOutro) {
+            if await handlePlaybackEnd(reachedSkipOutro: false) {
                 return
             }
         }
@@ -1960,11 +1957,6 @@ final class VideoDetailViewModel {
                     skippedSponsorUUIDs.insert(opClip.uuid)
                     toastCenter.show("已智能跳过片头", systemImage: "forward.end.fill")
                     return opClip.endTime
-                }
-                let allowSkipIntroOutro = !settings.skipIntroOutroOnlyForBangumi || seedItem.epId > 0 || pgcType > 0
-                let skipIntro = Double(settings.skipIntroSeconds)
-                if allowSkipIntroOutro && skipIntro > 0 && (detail?.duration ?? 0) > settings.skipIntroSeconds + 15 {
-                    return skipIntro
                 }
                 return 0
             }()
@@ -2599,7 +2591,17 @@ final class VideoDetailViewModel {
 
         qualityOptions = options
         if info.dash?.video.isEmpty ?? true {
-            if let exact = options.first(where: { $0.qn == preferredQN }) {
+            if preferredQN == AppSettings.autoQualityQN {
+                if let dv = options.first(where: { $0.qn == 126 }) {
+                    selectedQuality = dv.qn
+                } else if let hdrVivid = options.first(where: { $0.qn == 129 }) {
+                    selectedQuality = hdrVivid.qn
+                } else if let hdr = options.first(where: { $0.qn == 125 }) {
+                    selectedQuality = hdr.qn
+                } else {
+                    selectedQuality = options.first?.qn ?? info.quality
+                }
+            } else if let exact = options.first(where: { $0.qn == preferredQN }) {
                 selectedQuality = exact.qn
             } else if let bestLower = options.first(where: { $0.qn <= preferredQN }) {
                 selectedQuality = bestLower.qn
@@ -2773,18 +2775,35 @@ final class VideoDetailViewModel {
             }
         }
 
-        let exactMatches = streams.filter { $0.id == preferredQN }
         let candidates: [DashMediaStream]
-        if !exactMatches.isEmpty {
-            candidates = exactMatches
-        } else {
-            let lowerOrEqual = streams.filter { $0.id <= preferredQN }
-            if let bestQN = lowerOrEqual.map(\.id).max() {
-                candidates = lowerOrEqual.filter { $0.id == bestQN }
-            } else if let minQN = streams.map(\.id).min() {
-                candidates = streams.filter { $0.id == minQN }
+        if preferredQN == AppSettings.autoQualityQN {
+            let dolbyStreams = streams.filter { $0.id == 126 }
+            let hdrVividStreams = streams.filter { $0.id == 129 }
+            let hdrStreams = streams.filter { $0.id == 125 }
+            if !dolbyStreams.isEmpty {
+                candidates = dolbyStreams
+            } else if !hdrVividStreams.isEmpty {
+                candidates = hdrVividStreams
+            } else if !hdrStreams.isEmpty {
+                candidates = hdrStreams
+            } else if let maxQN = streams.map(\.id).max() {
+                candidates = streams.filter { $0.id == maxQN }
             } else {
                 candidates = streams
+            }
+        } else {
+            let exactMatches = streams.filter { $0.id == preferredQN }
+            if !exactMatches.isEmpty {
+                candidates = exactMatches
+            } else {
+                let lowerOrEqual = streams.filter { $0.id <= preferredQN }
+                if let bestQN = lowerOrEqual.map(\.id).max() {
+                    candidates = lowerOrEqual.filter { $0.id == bestQN }
+                } else if let minQN = streams.map(\.id).min() {
+                    candidates = streams.filter { $0.id == minQN }
+                } else {
+                    candidates = streams
+                }
             }
         }
 
@@ -3796,10 +3815,10 @@ struct VideoDetailView: View {
                                                 if !member.title.isEmpty {
                                                     Text(member.title)
                                                         .biliFont(.badge)
-                                                        .foregroundStyle(Color.accentColor)
+                                                        .foregroundStyle(Color.biliThemeAccent)
                                                         .padding(.horizontal, 5)
                                                         .padding(.vertical, 1)
-                                                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                                        .background(Color.biliThemeAccent.opacity(0.12), in: Capsule())
                                                 }
                                             }
                                             if member.follower > 0 {
@@ -4169,7 +4188,7 @@ struct VideoDetailView: View {
                             Text("P\(page.page) \(page.part)")
                                 .biliFont(.controlLabel)
                                 .fontWeight(isSelected ? .semibold : .regular)
-                                .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                                .foregroundStyle(isSelected ? Color.biliThemeAccent : .primary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             Text(BiliDurationParser.format(page.duration))
@@ -4180,13 +4199,13 @@ struct VideoDetailView: View {
                         .padding(.vertical, 7)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            isSelected ? Color.accentColor.opacity(0.15) : BiliPalette.subtleFill,
+                            isSelected ? Color.biliThemeAccent.opacity(0.15) : BiliPalette.subtleFill,
                             in: RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous)
                         )
                         .overlay {
                             if isSelected {
                                 RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous)
-                                    .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+                                    .strokeBorder(Color.biliThemeAccent.opacity(0.45), lineWidth: 1)
                             }
                         }
                     }
@@ -4227,7 +4246,7 @@ struct VideoDetailView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "waveform")
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.biliThemeAccent)
                     Text(season.title.isEmpty ? "视频合集" : "合集 · \(season.title)")
                         .biliFont(.controlLabel)
                         .fontWeight(.semibold)
@@ -4314,11 +4333,11 @@ struct VideoDetailView: View {
                             } label: {
                                 Text("\(sec.title)（\(sec.episodes.count)）")
                                     .biliFont(.meta)
-                                    .foregroundStyle(isActiveSec ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(isActiveSec ? Color.biliThemeAccent : Color.secondary)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
                                     .background(
-                                        isActiveSec ? Color.accentColor.opacity(0.15) : BiliPalette.subtleFill,
+                                        isActiveSec ? Color.biliThemeAccent.opacity(0.15) : BiliPalette.subtleFill,
                                         in: Capsule()
                                     )
                             }
@@ -4350,7 +4369,7 @@ struct VideoDetailView: View {
                             Text("\(idx + 1). \(ep.title)")
                                 .biliFont(.controlLabel)
                                 .fontWeight(isSelected ? .semibold : .regular)
-                                .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                                .foregroundStyle(isSelected ? Color.biliThemeAccent : .primary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             if ep.duration > 0 {
@@ -4363,13 +4382,13 @@ struct VideoDetailView: View {
                         .padding(.vertical, 7)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            isSelected ? Color.accentColor.opacity(0.15) : BiliPalette.subtleFill,
+                            isSelected ? Color.biliThemeAccent.opacity(0.15) : BiliPalette.subtleFill,
                             in: RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous)
                         )
                         .overlay {
                             if isSelected {
                                 RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous)
-                                    .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+                                    .strokeBorder(Color.biliThemeAccent.opacity(0.45), lineWidth: 1)
                             }
                         }
                     }
@@ -4783,7 +4802,7 @@ struct InspectorResizeHandle: View {
             Capsule(style: .continuous)
                 .fill(
                     isDragging
-                        ? Color.accentColor.opacity(0.85)
+                        ? Color.biliThemeAccent.opacity(0.85)
                         : (isHovered ? Color.primary.opacity(0.36) : Color.primary.opacity(0.14))
                 )
                 .frame(

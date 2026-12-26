@@ -561,7 +561,7 @@ struct UserSpaceView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.9), in: Capsule())
+                                .background(Color.biliThemeAccent.opacity(0.9), in: Capsule())
                         }
 
                         if viewModel.isBlocked {
@@ -744,7 +744,7 @@ struct UserSpaceView: View {
     private var bannerPlaceholderGradient: some View {
         LinearGradient(
             colors: [
-                Color.accentColor.opacity(0.55),
+                Color.biliThemeAccent.opacity(0.55),
                 Color.indigo.opacity(0.45),
             ],
             startPoint: .topLeading,

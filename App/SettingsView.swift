@@ -301,7 +301,7 @@ struct SettingsView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(
-                                    isSelected ? Color.accentColor : Color.clear,
+                                    isSelected ? Color.biliThemeAccent : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 )
                                 .contentShape(Rectangle())
@@ -483,7 +483,10 @@ struct SettingsView: View {
                 Toggle("纯黑 OLED 深色背景", isOn: $settings.pureBlackTheme)
                 Toggle("隐藏侧边栏文字标签（紧凑图标栏）", isOn: $settings.hideSidebarLabels)
                 Toggle("显示 macOS 菜单栏常驻图标", isOn: $settings.showMenuBarExtra)
-                Toggle("关闭窗口时最小化到菜单栏", isOn: $settings.minimizeToTray)
+                Toggle("关闭窗口时彻底退出软件", isOn: $settings.quitOnCloseWindow)
+                Text("未勾选时，关闭主窗口将隐藏到后台并在菜单栏保留托盘图标，再次打开无需重载页面。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("动态图片支持 Live Photo 动图预览", isOn: $settings.previewLivePhoto)
                 Stepper(value: $settings.uiScalePercent, in: 80...130, step: 5) {
                     HStack {
@@ -855,28 +858,6 @@ struct SettingsView: View {
 
                 Toggle("番剧智能跳过片头片尾（基于 B 站官方 OP/ED 标记）", isOn: $settings.pgcAutoSkipOpEd)
 
-                Stepper(value: $settings.skipIntroSeconds, in: 0...300, step: 5) {
-                    HStack {
-                        Text("自动跳过片头")
-                        Spacer()
-                        Text(settings.skipIntroSeconds == 0 ? "关闭" : "\(settings.skipIntroSeconds) 秒")
-                            .font(.body.monospacedDigit())
-                            .foregroundStyle(settings.skipIntroSeconds == 0 ? .secondary : .primary)
-                    }
-                }
-
-                Stepper(value: $settings.skipOutroSeconds, in: 0...300, step: 5) {
-                    HStack {
-                        Text("自动跳过片尾")
-                        Spacer()
-                        Text(settings.skipOutroSeconds == 0 ? "关闭" : "末尾 \(settings.skipOutroSeconds) 秒")
-                            .font(.body.monospacedDigit())
-                            .foregroundStyle(settings.skipOutroSeconds == 0 ? .secondary : .primary)
-                    }
-                }
-
-                Toggle("仅对番剧/影视自动跳过片头/片尾", isOn: $settings.skipIntroOutroOnlyForBangumi)
-
                 Toggle("打开视频详情页自动开始播放", isOn: $settings.autoPlayOnOpen)
                 Toggle("打开视频开始播放时自动进入全屏", isOn: $settings.autoEnterFullscreen)
                 Toggle("自动从上次观看进度续播", isOn: $settings.autoResumePlayback)
@@ -1220,7 +1201,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         Image(systemName: "folder.fill")
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.biliThemeAccent)
                         Text(DownloadManager.shared.baseDirectory.path)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)

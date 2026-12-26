@@ -1031,7 +1031,7 @@ struct DownloadsScreen: View {
         HStack(spacing: BiliSpacing.md) {
             HStack(spacing: BiliSpacing.sm) {
                 Label("进行中 \(activeCount)/\(manager.maxConcurrentDownloads)", systemImage: "arrow.down.circle")
-                    .foregroundStyle(activeCount > 0 ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(activeCount > 0 ? Color.biliThemeAccent : Color.secondary)
                 if queuedCount > 0 {
                     Label("排队中 \(queuedCount)", systemImage: "clock")
                         .foregroundStyle(.orange)
@@ -1094,7 +1094,7 @@ struct DownloadsScreen: View {
                         Text("弹幕 \(dmCount) 条")
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            .background(Color.biliThemeAccent.opacity(0.12), in: Capsule())
                     }
                     if let subLang = task.subtitleLanguage, !subLang.isEmpty {
                         Text("字幕 · \(subLang)")
@@ -1418,7 +1418,7 @@ struct BatchDownloadSheetView: View {
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(isSelected ? Color.biliThemeAccent : Color.secondary)
                             Text("P\(page.page)")
                                 .biliFont(.technicalCode)
                                 .foregroundStyle(.secondary)
@@ -1775,7 +1775,7 @@ struct CastSheetView: View {
                                 } label: {
                                     HStack {
                                         Image(systemName: "tv")
-                                            .foregroundStyle(dlnaControlURL == device.controlURL ? Color.accentColor : Color.secondary)
+                                            .foregroundStyle(dlnaControlURL == device.controlURL ? Color.biliThemeAccent : Color.secondary)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(device.friendlyName)
                                                 .biliFont(.rowTitle)
@@ -1787,14 +1787,14 @@ struct CastSheetView: View {
                                         Spacer()
                                         if dlnaControlURL == device.controlURL {
                                             Image(systemName: "checkmark.circle.fill")
-                                                .foregroundStyle(Color.accentColor)
+                                                .foregroundStyle(Color.biliThemeAccent)
                                         }
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 6)
                                     .background(
                                         dlnaControlURL == device.controlURL
-                                            ? Color.accentColor.opacity(0.12)
+                                            ? Color.biliThemeAccent.opacity(0.12)
                                             : Color.primary.opacity(0.04),
                                         in: RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous)
                                     )

@@ -369,10 +369,10 @@ struct ArticleReaderView: View {
             HStack(spacing: 8) {
                 Label("专栏图文", systemImage: "doc.richtext")
                     .biliFont(.badge)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.biliThemeAccent)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3.5)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .background(Color.biliThemeAccent.opacity(0.12), in: Capsule())
 
                 if let cv = viewModel.detail?.cvId, cv > 0 {
                     Text("cv\(cv)")
@@ -457,7 +457,7 @@ struct ArticleReaderView: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "books.vertical.fill")
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.biliThemeAccent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(collection.title.isEmpty ? collection.name : collection.title)
                         .biliFont(.rowTitle)
@@ -808,7 +808,7 @@ private struct OpusContentBlockView: View {
         case let .blockquote(nodes):
             HStack(alignment: .top, spacing: 12) {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.75))
+                    .fill(Color.biliThemeAccent.opacity(0.75))
                     .frame(width: 3.5)
 
                 OpusRichTextNodesView(
@@ -972,7 +972,7 @@ private struct OpusRichTextNodesView: View {
 
             var piece = Text(display)
                 .font(.system(size: size, weight: (defaultBold || node.isBold) ? .semibold : .regular))
-                .foregroundStyle(isLink ? Color.accentColor : defaultColor)
+                .foregroundStyle(isLink ? Color.biliThemeAccent : defaultColor)
 
             if node.isItalic {
                 piece = piece.italic()
@@ -1105,10 +1105,10 @@ private struct OpusLinkCardView: View {
                     if !card.badge.isEmpty {
                         Text(card.badge)
                             .biliFont(.badge)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.biliThemeAccent)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            .background(Color.biliThemeAccent.opacity(0.12), in: Capsule())
                     }
                     Text(card.title)
                         .biliFont(.rowTitle)

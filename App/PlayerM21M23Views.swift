@@ -397,7 +397,7 @@ struct ClickableDanmakuPopoverView: View {
                 danmakuActionButton(
                     title: isLiked ? "已赞" : "点赞",
                     icon: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                    tint: isLiked ? Color.accentColor : .primary
+                    tint: isLiked ? Color.biliThemeAccent : .primary
                 ) {
                     Task { await likeDanmaku() }
                 }

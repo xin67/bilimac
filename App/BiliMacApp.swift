@@ -149,12 +149,12 @@ private struct PlaylistPlayerView: View {
                                                     HStack(spacing: BiliSpacing.sm) {
                                                         Text("\(idx + 1)")
                                                             .biliFont(.metric)
-                                                            .foregroundStyle(idx == currentIndex ? Color.accentColor : Color.secondary)
+                                                            .foregroundStyle(idx == currentIndex ? Color.biliThemeAccent : Color.secondary)
                                                             .frame(width: 24, alignment: .trailing)
                                                         Text(item.title)
                                                             .biliFont(.rowTitle)
                                                             .fontWeight(idx == currentIndex ? .semibold : .regular)
-                                                            .foregroundStyle(idx == currentIndex ? Color.accentColor : Color.primary)
+                                                            .foregroundStyle(idx == currentIndex ? Color.biliThemeAccent : Color.primary)
                                                             .lineLimit(1)
                                                         Spacer(minLength: 4)
                                                     }
@@ -196,7 +196,7 @@ private struct PlaylistPlayerView: View {
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 6)
                                             .background(
-                                                idx == currentIndex ? Color.accentColor.opacity(0.12) : Color.clear,
+                                                idx == currentIndex ? Color.biliThemeAccent.opacity(0.12) : Color.clear,
                                                 in: RoundedRectangle(cornerRadius: BiliRadius.badge, style: .continuous)
                                             )
                                         }
@@ -222,7 +222,7 @@ private struct PlaylistPlayerView: View {
 @MainActor
 final class BiliMacAppDelegate: NSObject, NSApplicationDelegate {
     private var appearanceObservation: NSKeyValueObservation?
-    static var minimizeToTrayEnabled = false
+    static var quitOnCloseWindowEnabled = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         BiliOverlayScrollerEnforcer.install()
@@ -239,10 +239,16 @@ final class BiliMacAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        Self.quitOnCloseWindowEnabled
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             if let mainWindow = sender.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
                 mainWindow.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                return false
             }
         }
         return true
@@ -276,15 +282,12 @@ private final class MainWindowDelegateProxy: NSObject, NSWindowDelegate {
     nonisolated(unsafe) weak var originalDelegate: (any NSWindowDelegate)?
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if BiliMacAppDelegate.minimizeToTrayEnabled {
-            sender.orderOut(nil)
-            return false
+        if BiliMacAppDelegate.quitOnCloseWindowEnabled {
+            NSApp.terminate(nil)
+            return true
         }
-        if let originalDelegate,
-           originalDelegate.responds(to: #selector(NSWindowDelegate.windowShouldClose(_:))) {
-            return originalDelegate.windowShouldClose?(sender) ?? true
-        }
-        return true
+        sender.orderOut(nil)
+        return false
     }
 
     nonisolated override func responds(to aSelector: Selector!) -> Bool {
@@ -419,11 +422,19 @@ struct BiliMacApp: App {
     @State private var appSettings = AppSettings()
 
     var body: some Scene {
+        let accentColor = Color.biliAccent(fromHex: appSettings.customAccentHex)
+        let menuBarInserted = Binding<Bool>(
+            get: { appSettings.showMenuBarExtra || !appSettings.quitOnCloseWindow },
+            set: { appSettings.showMenuBarExtra = $0 }
+        )
+
         WindowGroup("BiliMac") {
             ContentView(client: sharedClient, settings: appSettings)
                 .environment(\.biliPureBlackTheme, appSettings.pureBlackTheme)
+                .environment(\.biliAccentColor, accentColor)
                 .biliFontScale(Double(appSettings.uiScalePercent) / 100.0)
-                .tint(Color.biliAccent(fromHex: appSettings.customAccentHex))
+                .tint(accentColor)
+                .accentColor(accentColor)
                 .background(
                     MainWindowBehaviorConfigurator(
                         pureBlackTheme: appSettings.pureBlackTheme,
@@ -432,13 +443,13 @@ struct BiliMacApp: App {
                 )
                 .onAppear {
                     BiliMacAppDelegate.applyAppearanceMode(appSettings.appearanceMode)
-                    BiliMacAppDelegate.minimizeToTrayEnabled = appSettings.minimizeToTray
+                    BiliMacAppDelegate.quitOnCloseWindowEnabled = appSettings.quitOnCloseWindow
                 }
                 .onChange(of: appSettings.appearanceMode) { _, newMode in
                     BiliMacAppDelegate.applyAppearanceMode(newMode)
                 }
-                .onChange(of: appSettings.minimizeToTray) { _, enabled in
-                    BiliMacAppDelegate.minimizeToTrayEnabled = enabled
+                .onChange(of: appSettings.quitOnCloseWindow) { _, enabled in
+                    BiliMacAppDelegate.quitOnCloseWindowEnabled = enabled
                 }
         }
         .windowToolbarStyle(.unified)
@@ -450,17 +461,23 @@ struct BiliMacApp: App {
         Settings {
             SettingsView(settings: appSettings, client: sharedClient)
                 .environment(\.biliPureBlackTheme, appSettings.pureBlackTheme)
+                .environment(\.biliAccentColor, accentColor)
                 .biliFontScale(Double(appSettings.uiScalePercent) / 100.0)
-                .tint(Color.biliAccent(fromHex: appSettings.customAccentHex))
+                .tint(accentColor)
+                .accentColor(accentColor)
         }
 
-        MenuBarExtra("BiliMac", systemImage: "play.tv.fill", isInserted: $appSettings.showMenuBarExtra) {
+        MenuBarExtra("BiliMac", systemImage: "play.tv.fill", isInserted: menuBarInserted) {
             BiliMenuBarExtraContent(
                 onShowMainWindow: {
-                    NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
+                    if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+                        mainWindow.makeKeyAndOrderFront(nil)
+                    }
+                    NSApp.activate(ignoringOtherApps: true)
                 },
                 onOpenSettings: {
                     NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                    NSApp.activate(ignoringOtherApps: true)
                 }
             )
         }

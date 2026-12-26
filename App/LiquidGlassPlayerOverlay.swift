@@ -175,7 +175,7 @@ private struct PlayerAmbientProgressBarView: View {
                 Rectangle()
                     .fill(.white.opacity(0.18))
                 Rectangle()
-                    .fill(Color.accentColor.opacity(0.9))
+                    .fill(Color.biliThemeAccent.opacity(0.9))
                     .frame(width: max(0, geo.size.width * displayedRatio))
             }
         }
@@ -216,7 +216,7 @@ private struct PlayerScrubTrackView: View {
                     HighEnergyCurveShape(values: viewModel.highEnergyCurve.values)
                         .fill(
                             LinearGradient(
-                                colors: [Color.accentColor.opacity(0.42), Color.accentColor.opacity(0.04)],
+                                colors: [Color.biliThemeAccent.opacity(0.42), Color.biliThemeAccent.opacity(0.04)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -226,7 +226,7 @@ private struct PlayerScrubTrackView: View {
                         .allowsHitTesting(false)
 
                     HighEnergyStrokeShape(values: viewModel.highEnergyCurve.values)
-                        .stroke(Color.accentColor.opacity(0.75), lineWidth: 1.2)
+                        .stroke(Color.biliThemeAccent.opacity(0.75), lineWidth: 1.2)
                         .frame(height: 22)
                         .padding(.bottom, 7)
                         .allowsHitTesting(false)
@@ -250,7 +250,7 @@ private struct PlayerScrubTrackView: View {
                     }
 
                     Capsule()
-                        .fill(Color.accentColor)
+                        .fill(Color.biliThemeAccent)
                         .frame(width: displayedRatio * trackWidth, height: trackHeight)
 
                     Circle()
@@ -746,7 +746,7 @@ struct LiquidGlassPlayerOverlay: View {
             } label: {
                 Image(systemName: quickAction.symbolName)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(viewModel.sleepTimerRemainingText != nil ? Color.accentColor : .white.opacity(0.95))
+                    .foregroundStyle(viewModel.sleepTimerRemainingText != nil ? Color.biliThemeAccent : .white.opacity(0.95))
                     .frame(width: 30, height: 28)
                     .contentShape(Circle())
             }
@@ -797,7 +797,7 @@ struct LiquidGlassPlayerOverlay: View {
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isActive ? Color.accentColor : .white.opacity(0.95))
+                .foregroundStyle(isActive ? Color.biliThemeAccent : .white.opacity(0.95))
                 .frame(width: 30, height: 28)
                 .contentShape(Circle())
         }
@@ -822,7 +822,7 @@ struct LiquidGlassPlayerOverlay: View {
                         }
                         .buttonStyle(.borderless)
                         .biliFont(.controlLabel)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.biliThemeAccent)
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
@@ -844,7 +844,7 @@ struct LiquidGlassPlayerOverlay: View {
                         }
                         .buttonStyle(.borderless)
                         .biliFont(.controlLabel)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.biliThemeAccent)
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
@@ -945,7 +945,7 @@ struct LiquidGlassPlayerOverlay: View {
                     } label: {
                         Image(systemName: "chart.xyaxis.line")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(viewModel.showHighEnergyCurve ? Color.accentColor : .white.opacity(0.68))
+                            .foregroundStyle(viewModel.showHighEnergyCurve ? Color.biliThemeAccent : .white.opacity(0.68))
                             .frame(width: 28, height: 26)
                             .symbolEffect(.bounce, value: reduceMotion ? false : viewModel.showHighEnergyCurve)
                     }
@@ -1013,11 +1013,23 @@ struct LiquidGlassPlayerOverlay: View {
 
                 // Quality
                 Menu {
+                    Button {
+                        viewModel.selectQuality(AppSettings.autoQualityQN)
+                    } label: {
+                        if viewModel.preferredQuality == AppSettings.autoQualityQN {
+                            Label("自动（杜比 > HDR > 最高）", systemImage: "checkmark")
+                        } else {
+                            Text("自动（杜比 > HDR > 最高）")
+                        }
+                    }
+
+                    Divider()
+
                     ForEach(viewModel.qualityOptions) { option in
                         Button {
                             viewModel.selectQuality(option.qn)
                         } label: {
-                            if option.qn == viewModel.selectedQuality {
+                            if viewModel.preferredQuality != AppSettings.autoQualityQN && option.qn == viewModel.selectedQuality {
                                 Label(option.label, systemImage: "checkmark")
                             } else {
                                 Text(option.label)
@@ -1054,7 +1066,7 @@ struct LiquidGlassPlayerOverlay: View {
                 } label: {
                     Text(viewModel.videoAspectMode.shortLabel)
                         .biliFont(.controlLabel)
-                        .foregroundStyle(viewModel.videoAspectMode == .contain ? .white.opacity(0.92) : Color.accentColor)
+                        .foregroundStyle(viewModel.videoAspectMode == .contain ? .white.opacity(0.92) : Color.biliThemeAccent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                 }

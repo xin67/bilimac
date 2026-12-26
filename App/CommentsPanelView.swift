@@ -591,7 +591,7 @@ struct CommentsPanelView: View {
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(isDisabled ? Color.secondary.opacity(0.65) : Color.white)
                                 .frame(width: 22, height: 22)
-                                .background(isDisabled ? BiliPalette.subtleFill : Color.accentColor, in: Circle())
+                                .background(isDisabled ? BiliPalette.subtleFill : Color.biliThemeAccent, in: Circle())
                         } else {
                             Label("发布", systemImage: "paperplane.fill")
                         }
@@ -713,7 +713,7 @@ struct CommentsPanelView: View {
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.biliThemeAccent)
                     }
                 }
 
@@ -752,7 +752,7 @@ struct CommentsPanelView: View {
                             BiliNumberFormatter.formatCount(comment.like),
                             systemImage: comment.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup"
                         )
-                        .foregroundStyle(comment.isLiked ? Color.accentColor : Color.primary.opacity(0.68))
+                        .foregroundStyle(comment.isLiked ? Color.biliThemeAccent : Color.primary.opacity(0.68))
                     }
                     .buttonStyle(.plain)
                     .disabled(viewModel.likingCommentIDs.contains(comment.rpid))
@@ -827,7 +827,7 @@ struct CommentsPanelView: View {
                                     .font(.system(size: 13, weight: .medium))
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.biliThemeAccent)
                         }
                     }
                     .padding(11)
@@ -889,7 +889,7 @@ struct CommentsPanelView: View {
             HStack(spacing: 6) {
                 Label("视频笔记", systemImage: "note.text")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.biliThemeAccent)
                 if note.cvid > 0 {
                     Text("cv\(note.cvid)")
                         .font(.system(size: 11, design: .monospaced))
@@ -904,7 +904,7 @@ struct CommentsPanelView: View {
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.biliThemeAccent)
                 }
             }
 
@@ -1191,14 +1191,14 @@ struct ReplyEmotePopoverView: View {
                                             .biliFont(.meta)
                                             .lineLimit(1)
                                     }
-                                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.8))
+                                    .foregroundStyle(isSelected ? Color.biliThemeAccent : Color.primary.opacity(0.8))
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 5)
                                     .biliGlass(
                                         .regular,
                                         in: Capsule(),
                                         interactive: true,
-                                        tint: isSelected ? Color.accentColor.opacity(0.28) : nil
+                                        tint: isSelected ? Color.biliThemeAccent.opacity(0.28) : nil
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -2254,7 +2254,7 @@ private struct SubRepliesSheetView: View {
                             BiliNumberFormatter.formatCount(comment.like),
                             systemImage: comment.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup"
                         )
-                        .foregroundStyle(comment.isLiked ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(comment.isLiked ? Color.biliThemeAccent : Color.secondary)
                     }
                     .buttonStyle(.plain)
                     .disabled(viewModel.likingIDs.contains(comment.rpid))
@@ -2284,7 +2284,7 @@ private struct SubRepliesSheetView: View {
                                 Label("查看对话", systemImage: "bubble.left.and.bubble.right")
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.biliThemeAccent)
                         }
 
                         if currentUserMid > 0 && comment.mid == currentUserMid {
@@ -2306,13 +2306,13 @@ private struct SubRepliesSheetView: View {
         .background {
             if isHighlighted {
                 RoundedRectangle(cornerRadius: BiliRadius.cardInner, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.10))
+                    .fill(Color.biliThemeAccent.opacity(0.10))
             }
         }
         .overlay {
             if isHighlighted {
                 RoundedRectangle(cornerRadius: BiliRadius.cardInner, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 1.2)
+                    .strokeBorder(Color.biliThemeAccent.opacity(0.55), lineWidth: 1.2)
             }
         }
     }
@@ -2502,7 +2502,7 @@ private struct CommentImagePreviewSheet: View {
                                 .overlay {
                                     if idx == currentIndex {
                                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                                            .strokeBorder(Color.biliThemeAccent, lineWidth: 2)
                                     }
                                 }
                             }
@@ -2779,7 +2779,7 @@ struct BiliRichEmoteTextView: View {
             for match in mentionRegex.matches(in: str, range: fullRange) {
                 if let swiftRange = Range(match.range, in: str),
                    let attrRange = Range(swiftRange, in: attr) {
-                    attr[attrRange].foregroundColor = .accentColor
+                    attr[attrRange].foregroundColor = .biliThemeAccent
                 }
             }
         }
@@ -2792,7 +2792,7 @@ struct BiliRichEmoteTextView: View {
                    let swiftRange = Range(match.range, in: str),
                    let attrRange = Range(swiftRange, in: attr) {
                     attr[attrRange].link = url
-                    attr[attrRange].foregroundColor = .accentColor
+                    attr[attrRange].foregroundColor = .biliThemeAccent
                 }
             }
         }
@@ -2805,7 +2805,7 @@ struct BiliRichEmoteTextView: View {
                    let swiftRange = Range(match.range, in: str),
                    let attrRange = Range(swiftRange, in: attr) {
                     attr[attrRange].link = url
-                    attr[attrRange].foregroundColor = .accentColor
+                    attr[attrRange].foregroundColor = .biliThemeAccent
                 }
             }
         }
@@ -2824,7 +2824,7 @@ struct BiliRichEmoteTextView: View {
                    let swiftRange = Range(match.range, in: str),
                    let attrRange = Range(swiftRange, in: attr) {
                     attr[attrRange].link = url
-                    attr[attrRange].foregroundColor = .accentColor
+                    attr[attrRange].foregroundColor = .biliThemeAccent
                 }
             }
         }

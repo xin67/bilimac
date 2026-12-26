@@ -252,7 +252,7 @@ struct PlaybackQueueSheetView: View {
                         HStack(spacing: 10) {
                             Text("\(idx + 1)")
                                 .biliFont(.metric)
-                                .foregroundStyle(isPlayingNow ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(isPlayingNow ? Color.biliThemeAccent : Color.secondary)
                                 .frame(width: 24, alignment: .trailing)
 
                             Button {
@@ -272,12 +272,12 @@ struct PlaybackQueueSheetView: View {
                                             if isPlayingNow {
                                                 Image(systemName: "play.fill")
                                                     .font(.system(size: 10))
-                                                    .foregroundStyle(Color.accentColor)
+                                                    .foregroundStyle(Color.biliThemeAccent)
                                             }
                                             Text(item.title)
                                                 .biliFont(.rowTitle)
                                                 .fontWeight(isPlayingNow ? .semibold : .regular)
-                                                .foregroundStyle(isPlayingNow ? Color.accentColor : Color.primary)
+                                                .foregroundStyle(isPlayingNow ? Color.biliThemeAccent : Color.primary)
                                                 .lineLimit(1)
                                         }
                                         HStack(spacing: 8) {

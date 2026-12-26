@@ -65,7 +65,7 @@ struct ViewPointsBarView: View {
                                 HStack(spacing: 6) {
                                     Text(BiliDurationParser.format(Int(point.from)))
                                         .biliFont(.metric)
-                                        .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
+                                        .foregroundStyle(isCurrent ? Color.biliThemeAccent : .secondary)
                                     Text(point.title)
                                         .biliFont(.controlLabel)
                                         .lineLimit(1)
@@ -73,7 +73,7 @@ struct ViewPointsBarView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(
-                                    isCurrent ? Color.accentColor.opacity(0.16) : BiliPalette.subtleFill,
+                                    isCurrent ? Color.biliThemeAccent.opacity(0.16) : BiliPalette.subtleFill,
                                     in: Capsule()
                                 )
                             }
@@ -214,7 +214,7 @@ struct AIConclusionSheetView: View {
                                                 HStack(spacing: 6) {
                                                     Text(BiliDurationParser.format(Int(outline.timestamp)))
                                                         .biliFont(.metric)
-                                                        .foregroundStyle(Color.accentColor)
+                                                        .foregroundStyle(Color.biliThemeAccent)
                                                     Text(outline.title)
                                                         .biliFont(.rowTitle)
                                                         .fontWeight(.semibold)

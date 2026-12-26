@@ -1641,17 +1641,17 @@ struct FavoritesScreen: View {
                             } label: {
                                 Text("\(folder.title)（\(folder.mediaCount)）")
                                     .font(.callout.weight(isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                                    .foregroundStyle(isSelected ? Color.biliThemeAccent : Color.primary)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
                                     .background(
-                                        isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05),
+                                        isSelected ? Color.biliThemeAccent.opacity(0.16) : Color.primary.opacity(0.05),
                                         in: Capsule()
                                     )
                                     .overlay(
                                         Capsule()
                                             .strokeBorder(
-                                                isSelected ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08),
+                                                isSelected ? Color.biliThemeAccent.opacity(0.32) : Color.primary.opacity(0.08),
                                                 lineWidth: 0.5
                                             )
                                     )

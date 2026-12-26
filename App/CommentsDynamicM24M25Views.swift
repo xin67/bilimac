@@ -123,10 +123,10 @@ struct CommentUserBadgesView: View {
                 .font(.system(size: 9.5, weight: .medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Color.biliThemeAccent)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                .background(Color.biliThemeAccent.opacity(0.12), in: Capsule())
             }
 
             if showPinned && comment.isPinned {
@@ -224,7 +224,7 @@ struct CommentImageAttachmentsBar: View {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "photo.badge.plus")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(uploadedImages.isEmpty ? .primary.opacity(0.76) : Color.accentColor)
+                        .foregroundStyle(uploadedImages.isEmpty ? .primary.opacity(0.76) : Color.biliThemeAccent)
                         .frame(width: 26, height: 26)
                         .background(BiliPalette.subtleFill, in: Circle())
                     if !uploadedImages.isEmpty {
@@ -233,7 +233,7 @@ struct CommentImageAttachmentsBar: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
-                            .background(Color.accentColor, in: Capsule())
+                            .background(Color.biliThemeAccent, in: Capsule())
                             .offset(x: 4, y: -3)
                     }
                 }
@@ -443,7 +443,7 @@ struct ThreadedSubRepliesTreeView: View {
                                             BiliNumberFormatter.formatCount(node.reply.like),
                                             systemImage: node.reply.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup"
                                         )
-                                        .foregroundStyle(node.reply.isLiked ? Color.accentColor : Color.secondary)
+                                        .foregroundStyle(node.reply.isLiked ? Color.biliThemeAccent : Color.secondary)
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(likingIDs.contains(node.reply.rpid))
@@ -477,7 +477,7 @@ struct ThreadedSubRepliesTreeView: View {
                                         Label("查看对话", systemImage: "bubble.left.and.bubble.right")
                                     }
                                     .buttonStyle(.plain)
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(Color.biliThemeAccent)
                                 }
 
                                 if currentUserMid > 0 && node.reply.mid == currentUserMid, let onDelete {
@@ -500,7 +500,7 @@ struct ThreadedSubRepliesTreeView: View {
                         .overlay {
                             if isHighlighted {
                                 RoundedRectangle(cornerRadius: BiliRadius.cardInner, style: .continuous)
-                                    .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                                    .strokeBorder(Color.biliThemeAccent, lineWidth: 1.5)
                             }
                         }
                     }

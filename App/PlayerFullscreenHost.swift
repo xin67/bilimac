@@ -247,7 +247,7 @@ private struct FullscreenLivePlayerRootView: View {
                         } label: {
                             Image(systemName: viewModel.isAudioOnlyMode ? "headphones.circle.fill" : "headphones")
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(viewModel.isAudioOnlyMode ? Color.accentColor : .white.opacity(0.86))
+                                .foregroundStyle(viewModel.isAudioOnlyMode ? Color.biliThemeAccent : .white.opacity(0.86))
                                 .frame(width: 28, height: 26)
                                 .contentShape(Rectangle())
                         }
@@ -260,7 +260,7 @@ private struct FullscreenLivePlayerRootView: View {
                         } label: {
                             Image(systemName: isLiveDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(isLiveDanmakuEnabled ? Color.accentColor : .white.opacity(0.72))
+                                .foregroundStyle(isLiveDanmakuEnabled ? Color.biliThemeAccent : .white.opacity(0.72))
                                 .frame(width: 28, height: 26)
                                 .contentShape(Rectangle())
                         }

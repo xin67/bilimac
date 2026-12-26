@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 /// Brand & semantic color tokens aligned with macOS 26/27 Liquid Glass HIG and LiLite neutral tones.
@@ -727,6 +728,44 @@ public extension Color {
         let g = Int(round(max(0, min(1, rgb.greenComponent)) * 255))
         let b = Int(round(max(0, min(1, rgb.blueComponent)) * 255))
         return String(format: "#%02X%02X%02X", r, g, b)
+    }
+}
+
+private struct BiliAccentColorEnvironmentKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
+public extension EnvironmentValues {
+    var biliAccentColor: Color? {
+        get { self[BiliAccentColorEnvironmentKey.self] }
+        set { self[BiliAccentColorEnvironmentKey.self] = newValue }
+    }
+}
+
+@Observable
+public final class BiliThemeAccentStore: @unchecked Sendable {
+    public static let shared = BiliThemeAccentStore()
+    public var color: Color = .accentColor
+
+    private init() {}
+
+    public static func update(hex raw: String) {
+        let resolved = Color.biliAccent(fromHex: raw) ?? .accentColor
+        if Thread.isMainThread {
+            shared.color = resolved
+        } else {
+            DispatchQueue.main.async {
+                shared.color = resolved
+            }
+        }
+    }
+}
+
+public extension Color {
+    /// Global app accent color that dynamically tracks the user's selected theme accent
+    /// via `@Observable` (falling back to system `.accentColor` when set to Follow System).
+    static var biliThemeAccent: Color {
+        BiliThemeAccentStore.shared.color
     }
 }
 

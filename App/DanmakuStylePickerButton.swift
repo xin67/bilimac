@@ -49,7 +49,7 @@ struct DanmakuComposerBarView: View {
                                 Circle()
                                     .fill(
                                         isDanmakuEnabled
-                                            ? Color.accentColor.opacity(isHoveringToggle ? 0.22 : 0.14)
+                                            ? Color.biliThemeAccent.opacity(isHoveringToggle ? 0.22 : 0.14)
                                             : (isHoveringToggle ? BiliPalette.subtleFillHover : Color.clear)
                                     )
                             }
@@ -98,7 +98,7 @@ struct DanmakuComposerBarView: View {
                                 Circle()
                                     .fill(
                                         isStylePopoverPresented
-                                            ? Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14)
+                                            ? Color.biliThemeAccent.opacity(colorScheme == .dark ? 0.22 : 0.14)
                                             : BiliPalette.subtleFillHover
                                     )
                             }
@@ -182,8 +182,8 @@ struct DanmakuComposerBarView: View {
                         .background {
                             if canSend {
                                 Circle()
-                                    .fill(Color.accentColor)
-                                    .shadow(color: Color.accentColor.opacity(0.35), radius: 5, y: 1)
+                                    .fill(Color.biliThemeAccent)
+                                    .shadow(color: Color.biliThemeAccent.opacity(0.35), radius: 5, y: 1)
                             } else {
                                 Circle()
                                     .fill(Color.clear)
@@ -208,7 +208,7 @@ struct DanmakuComposerBarView: View {
                     Capsule()
                         .strokeBorder(
                             isFieldFocused || isStylePopoverPresented
-                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.55 : 0.45)
+                                ? Color.biliThemeAccent.opacity(colorScheme == .dark ? 0.55 : 0.45)
                                 : BiliPalette.hairline,
                             lineWidth: isFieldFocused || isStylePopoverPresented ? 1.0 : 0.6
                         )
@@ -236,7 +236,7 @@ struct DanmakuTVToggleIcon: View {
             Canvas { context, size in
                 let w = size.width
                 let h = size.height
-                let strokeColor: Color = isEnabled ? .accentColor : .secondary
+                let strokeColor: Color = isEnabled ? .biliThemeAccent : .secondary
 
                 // Antennae
                 var antennae = Path()
@@ -263,7 +263,7 @@ struct DanmakuTVToggleIcon: View {
             .overlay {
                 Text("弹")
                     .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isEnabled ? Color.biliThemeAccent : Color.secondary)
                     .offset(x: -0.5, y: 1.5)
             }
             // Cutout badge at bottom-right matching PiliPlus TV-Danmaku On/Off iconography
@@ -274,7 +274,7 @@ struct DanmakuTVToggleIcon: View {
                         .frame(width: 11, height: 11)
                     Image(systemName: isEnabled ? "checkmark.circle.fill" : "nosign")
                         .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(isEnabled ? Color.biliThemeAccent : Color.secondary)
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .offset(x: 2.5, y: 1.5)
@@ -305,7 +305,7 @@ struct DanmakuTextFormatIcon: View {
     private var underlineColor: Color {
         if colorRGB == 0xFFFFFF {
             return isActive
-                ? Color.accentColor
+                ? Color.biliThemeAccent
                 : (colorScheme == .dark ? Color.white.opacity(0.88) : Color.primary.opacity(0.75))
         }
         return Color(
@@ -321,7 +321,7 @@ struct DanmakuTextFormatIcon: View {
                 .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(
                     isActive
-                        ? Color.accentColor
+                        ? Color.biliThemeAccent
                         : Color.primary.opacity(colorScheme == .dark ? 0.88 : 0.78)
                 )
                 .lineLimit(1)
@@ -478,16 +478,16 @@ private struct DanmakuStylePopoverContent: View {
                         } label: {
                             Text(option.title)
                                 .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.75))
+                                .foregroundStyle(isSelected ? Color.biliThemeAccent : Color.primary.opacity(0.75))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
                                 .background {
                                     if isSelected {
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                                            .fill(Color.biliThemeAccent.opacity(colorScheme == .dark ? 0.22 : 0.14))
                                             .overlay {
                                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                    .strokeBorder(Color.accentColor.opacity(0.36), lineWidth: 0.8)
+                                                    .strokeBorder(Color.biliThemeAccent.opacity(0.36), lineWidth: 0.8)
                                             }
                                             .matchedGeometryEffect(id: "dmSizePill", in: sizePillNamespace)
                                     }
@@ -528,16 +528,16 @@ private struct DanmakuStylePopoverContent: View {
                                 Text(option.title)
                                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                             }
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.75))
+                            .foregroundStyle(isSelected ? Color.biliThemeAccent : Color.primary.opacity(0.75))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .background {
                                 if isSelected {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                                        .fill(Color.biliThemeAccent.opacity(colorScheme == .dark ? 0.22 : 0.14))
                                         .overlay {
                                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .strokeBorder(Color.accentColor.opacity(0.36), lineWidth: 0.8)
+                                                .strokeBorder(Color.biliThemeAccent.opacity(0.36), lineWidth: 0.8)
                                         }
                                         .matchedGeometryEffect(id: "dmModePill", in: modePillNamespace)
                                 }
@@ -597,7 +597,7 @@ private struct DanmakuStylePopoverContent: View {
 
                                 if isSelected {
                                     RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                                        .strokeBorder(Color.biliThemeAccent, lineWidth: 2)
                                         .frame(width: 28, height: 28)
                                         .transition(.scale(scale: 0.85).combined(with: .opacity))
                                 }
@@ -635,7 +635,7 @@ private struct DanmakuStylePopoverContent: View {
 
                             if isColorful {
                                 RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                                    .strokeBorder(Color.biliThemeAccent, lineWidth: 2)
                                     .frame(width: 28, height: 28)
                                     .transition(.scale(scale: 0.85).combined(with: .opacity))
                             }
@@ -670,7 +670,7 @@ private struct DanmakuStylePopoverContent: View {
 
                         if isCustomColorSelected {
                             RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .strokeBorder(Color.biliThemeAccent, lineWidth: 2)
                                 .frame(width: 28, height: 28)
                         }
 

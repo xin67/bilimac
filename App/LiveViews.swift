@@ -565,19 +565,19 @@ struct LiveFeedScreen: View {
                                                 .fontWeight(isSelected ? .semibold : .regular)
                                                 .lineLimit(1)
                                         }
-                                        .foregroundStyle(isSelected ? Color.accentColor : (isHovered ? Color.primary : Color.secondary))
+                                        .foregroundStyle(isSelected ? Color.biliThemeAccent : (isHovered ? Color.primary : Color.secondary))
                                         .padding(.horizontal, 10)
                                         .frame(height: 28)
                                         .background(
                                             isSelected
-                                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.14)
+                                                ? Color.biliThemeAccent.opacity(colorScheme == .dark ? 0.20 : 0.14)
                                                 : (isHovered ? BiliPalette.subtleFillHover : BiliPalette.subtleFill),
                                             in: Capsule()
                                         )
                                         .overlay {
                                             Capsule()
                                                 .strokeBorder(
-                                                    isSelected ? Color.accentColor.opacity(0.42) : BiliPalette.hairline,
+                                                    isSelected ? Color.biliThemeAccent.opacity(0.42) : BiliPalette.hairline,
                                                     lineWidth: isSelected ? 0.85 : 0.5
                                                 )
                                                 .allowsHitTesting(false)
@@ -761,7 +761,7 @@ private struct LiveAllAreasSheetView: View {
                     }
                     Text(area.name)
                         .biliFont(.meta)
-                        .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                        .foregroundStyle(isSelected ? Color.biliThemeAccent : .primary)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
@@ -2534,7 +2534,7 @@ struct LiveRoomDetailView: View {
                     } label: {
                         Image(systemName: "hourglass")
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(viewModel.sleepTimerEndDate != nil ? Color.accentColor : .white.opacity(0.95))
+                            .foregroundStyle(viewModel.sleepTimerEndDate != nil ? Color.biliThemeAccent : .white.opacity(0.95))
                             .frame(width: 30, height: 28)
                             .contentShape(Circle())
                     }
@@ -2613,7 +2613,7 @@ struct LiveRoomDetailView: View {
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isActive ? Color.accentColor : .white.opacity(0.95))
+                .foregroundStyle(isActive ? Color.biliThemeAccent : .white.opacity(0.95))
                 .frame(width: 30, height: 28)
                 .contentShape(Circle())
         }
@@ -2726,7 +2726,7 @@ struct LiveRoomDetailView: View {
             } label: {
                 Image(systemName: isLiveDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isLiveDanmakuEnabled ? Color.accentColor : .white.opacity(0.72))
+                    .foregroundStyle(isLiveDanmakuEnabled ? Color.biliThemeAccent : .white.opacity(0.72))
                     .frame(width: 28, height: 26)
                     .contentShape(Rectangle())
             }
@@ -2764,7 +2764,7 @@ struct LiveRoomDetailView: View {
             } label: {
                 Text(viewModel.videoFitMode.rawValue)
                     .biliFont(.controlLabel)
-                    .foregroundStyle(viewModel.videoFitMode == .auto ? .white.opacity(0.94) : Color.accentColor)
+                    .foregroundStyle(viewModel.videoFitMode == .auto ? .white.opacity(0.94) : Color.biliThemeAccent)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .contentShape(Capsule())
@@ -3437,7 +3437,7 @@ struct LiveRoomDetailView: View {
                 } label: {
                     Image(systemName: isLiveDanmakuEnabled ? "captions.bubble.fill" : "captions.bubble")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(isLiveDanmakuEnabled ? Color.accentColor : .secondary)
+                        .foregroundStyle(isLiveDanmakuEnabled ? Color.biliThemeAccent : .secondary)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }

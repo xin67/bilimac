@@ -127,10 +127,10 @@ struct PlayerMoreSettingsSheet: View {
         } label: {
             Image(systemName: isPinned ? "pin.fill" : "pin")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(isPinned ? Color.accentColor : Color.secondary.opacity(0.65))
+                .foregroundStyle(isPinned ? Color.biliThemeAccent : Color.secondary.opacity(0.65))
                 .frame(width: 24, height: 24)
                 .background(
-                    isPinned ? Color.accentColor.opacity(0.14) : Color.clear,
+                    isPinned ? Color.biliThemeAccent.opacity(0.14) : Color.clear,
                     in: Circle()
                 )
                 .contentShape(Circle())
@@ -183,7 +183,7 @@ struct PlayerMoreSettingsSheet: View {
                             }
                             .buttonStyle(.borderless)
                             .controlSize(.small)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.biliThemeAccent)
                         }
                     }
                     Slider(
@@ -289,17 +289,17 @@ struct PlayerMoreSettingsSheet: View {
                         .fontWeight(isActive ? .semibold : .regular)
                         .lineLimit(1)
                 }
-                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                .foregroundStyle(isActive ? Color.biliThemeAccent : Color.primary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(
-                    isActive ? Color.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor).opacity(0.62),
+                    isActive ? Color.biliThemeAccent.opacity(0.16) : Color(nsColor: .controlBackgroundColor).opacity(0.62),
                     in: RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
                 )
                 .overlay {
                     RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
                         .strokeBorder(
-                            isActive ? Color.accentColor.opacity(0.45) : BiliPalette.hairline,
+                            isActive ? Color.biliThemeAccent.opacity(0.45) : BiliPalette.hairline,
                             lineWidth: 0.75
                         )
                 }
@@ -317,7 +317,7 @@ struct PlayerMoreSettingsSheet: View {
             } label: {
                 Image(systemName: isPinned ? "pin.fill" : "pin")
                     .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(isPinned ? Color.accentColor : Color.secondary.opacity(0.55))
+                    .foregroundStyle(isPinned ? Color.biliThemeAccent : Color.secondary.opacity(0.55))
                     .frame(width: 18, height: 18)
                     .contentShape(Circle())
             }
@@ -338,13 +338,27 @@ struct PlayerMoreSettingsSheet: View {
                 icon: "play.circle",
                 iconColor: .blue,
                 title: "选择画质",
-                currentValue: currentQualityLabel
+                currentValue: viewModel.preferredQuality == AppSettings.autoQualityQN
+                    ? "自动（\(currentQualityLabel)）"
+                    : currentQualityLabel
             ) {
+                Button {
+                    viewModel.selectQuality(AppSettings.autoQualityQN)
+                } label: {
+                    if viewModel.preferredQuality == AppSettings.autoQualityQN {
+                        Label("自动（杜比 > HDR > 最高）", systemImage: "checkmark")
+                    } else {
+                        Text("自动（杜比 > HDR > 最高）")
+                    }
+                }
+
+                Divider()
+
                 ForEach(viewModel.qualityOptions) { option in
                     Button {
                         viewModel.selectQuality(option.qn)
                     } label: {
-                        if option.qn == viewModel.selectedQuality {
+                        if viewModel.preferredQuality != AppSettings.autoQualityQN && option.qn == viewModel.selectedQuality {
                             Label(option.label, systemImage: "checkmark")
                         } else {
                             Text(option.label)

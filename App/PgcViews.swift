@@ -346,7 +346,7 @@ func pgcBadgeBackgroundColor(for badge: String) -> Color {
         return Color.orange.opacity(0.92)
     }
     if badge.contains("独家") {
-        return Color.accentColor.opacity(0.92)
+        return Color.biliThemeAccent.opacity(0.92)
     }
     return Color.black.opacity(0.72)
 }
@@ -961,7 +961,7 @@ struct PgcSeasonDetailView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.92), in: Capsule())
+                        .background(Color.biliThemeAccent.opacity(0.92), in: Capsule())
                         .padding(6)
                 }
             }
@@ -1017,7 +1017,7 @@ struct PgcSeasonDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .biliFont(.controlLabel)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.biliThemeAccent)
                         }
                     }
                 }
@@ -1268,14 +1268,14 @@ struct PgcSeasonDetailView: View {
                                 Text(season.seasonTitle)
                                     .biliFont(.controlLabel)
                                     .fontWeight(isSelected ? .semibold : .regular)
-                                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                                    .foregroundStyle(isSelected ? Color.biliThemeAccent : Color.primary)
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 6)
                                     .biliGlass(
                                         .regular,
                                         in: Capsule(),
                                         interactive: true,
-                                        tint: isSelected ? Color.accentColor.opacity(0.35) : nil
+                                        tint: isSelected ? Color.biliThemeAccent.opacity(0.35) : nil
                                     )
                             }
                             .buttonStyle(.plain)
@@ -1465,18 +1465,18 @@ struct PgcSeasonDetailView: View {
                                                     .lineLimit(1)
                                                 Text("\(mainEpisodes.count)")
                                                     .biliFont(.badge)
-                                                    .foregroundStyle(isMainSelected ? Color.accentColor.opacity(0.85) : Color.secondary)
+                                                    .foregroundStyle(isMainSelected ? Color.biliThemeAccent.opacity(0.85) : Color.secondary)
                                                     .lineLimit(1)
                                             }
                                             .fixedSize(horizontal: true, vertical: false)
-                                            .foregroundStyle(isMainSelected ? Color.accentColor : Color.primary.opacity(0.82))
+                                            .foregroundStyle(isMainSelected ? Color.biliThemeAccent : Color.primary.opacity(0.82))
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 4.5)
                                             .biliGlass(
                                                 .regular,
                                                 in: Capsule(),
                                                 interactive: true,
-                                                tint: isMainSelected ? Color.accentColor.opacity(0.32) : nil
+                                                tint: isMainSelected ? Color.biliThemeAccent.opacity(0.32) : nil
                                             )
                                         }
                                         .buttonStyle(.plain)
@@ -1495,14 +1495,14 @@ struct PgcSeasonDetailView: View {
                                                 .fontWeight(isSelected ? .semibold : .regular)
                                                 .lineLimit(1)
                                                 .fixedSize(horizontal: true, vertical: false)
-                                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.82))
+                                                .foregroundStyle(isSelected ? Color.biliThemeAccent : Color.primary.opacity(0.82))
                                                 .padding(.horizontal, 10)
                                                 .padding(.vertical, 4.5)
                                                 .biliGlass(
                                                     .regular,
                                                     in: Capsule(),
                                                     interactive: true,
-                                                    tint: isSelected ? Color.accentColor.opacity(0.32) : nil
+                                                    tint: isSelected ? Color.biliThemeAccent.opacity(0.32) : nil
                                                 )
                                         }
                                         .buttonStyle(.plain)
@@ -1580,14 +1580,14 @@ struct PgcSeasonDetailView: View {
                                     Text(viewModel.isReverseOrder ? "倒序" : "正序")
                                         .biliFont(.meta)
                                 }
-                                .foregroundStyle(viewModel.isReverseOrder ? Color.accentColor : Color.primary.opacity(0.8))
+                                .foregroundStyle(viewModel.isReverseOrder ? Color.biliThemeAccent : Color.primary.opacity(0.8))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .biliGlass(
                                     .regular,
                                     in: Capsule(),
                                     interactive: true,
-                                    tint: viewModel.isReverseOrder ? Color.accentColor.opacity(0.32) : nil
+                                    tint: viewModel.isReverseOrder ? Color.biliThemeAccent.opacity(0.32) : nil
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1648,7 +1648,7 @@ struct PgcSeasonDetailView: View {
                 .overlay {
                     if isPlaying {
                         RoundedRectangle(cornerRadius: BiliRadius.cardInner, style: .continuous)
-                            .strokeBorder(Color.accentColor, lineWidth: 1.75)
+                            .strokeBorder(Color.biliThemeAccent, lineWidth: 1.75)
                     }
                 }
 
@@ -1656,7 +1656,7 @@ struct PgcSeasonDetailView: View {
                     Text(ep.displayTitle)
                         .biliFont(.controlLabel)
                         .fontWeight(isPlaying ? .semibold : .medium)
-                        .foregroundStyle(isPlaying ? Color.accentColor : Color.primary)
+                        .foregroundStyle(isPlaying ? Color.biliThemeAccent : Color.primary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
 
@@ -1673,7 +1673,7 @@ struct PgcSeasonDetailView: View {
             }
             .padding(7)
             .background(
-                isPlaying ? Color.accentColor.opacity(0.10) : Color.clear,
+                isPlaying ? Color.biliThemeAccent.opacity(0.10) : Color.clear,
                 in: RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
             )
             .biliCardSurface(cornerRadius: BiliRadius.thumb)
@@ -1690,7 +1690,7 @@ struct PgcSeasonDetailView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(
-                isVip ? Color.accentColor.opacity(0.92) : Color.black.opacity(0.68),
+                isVip ? Color.biliThemeAccent.opacity(0.92) : Color.black.opacity(0.68),
                 in: RoundedRectangle(cornerRadius: 5, style: .continuous)
             )
     }

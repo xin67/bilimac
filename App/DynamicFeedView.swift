@@ -383,13 +383,11 @@ struct DynamicFeedScreen: View {
                     onLogin: onRequestLogin
                 )
             } else {
-                feedContentArea
-                    .overlay(alignment: .leading) {
-                        HStack(spacing: 0) {
-                            upFilterRail
-                            Divider().opacity(0.35)
-                        }
-                    }
+                HStack(spacing: 0) {
+                    upFilterRail
+                    Divider().opacity(0.28)
+                    feedContentArea
+                }
             }
         }
         .biliToastHost(center: viewModel.toastCenter)
@@ -559,7 +557,7 @@ struct DynamicFeedScreen: View {
                         VStack(spacing: 3) {
                             Text("Live(\(viewModel.liveFollowedUps.count))")
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(Color.biliThemeAccent)
                             Image(systemName: isLiveSectionExpanded ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(.secondary)
@@ -623,7 +621,7 @@ struct DynamicFeedScreen: View {
                             Circle()
                                 .fill(
                                     isAllSelected
-                                        ? AnyShapeStyle(Color.accentColor.gradient)
+                                        ? AnyShapeStyle(Color.biliThemeAccent.gradient)
                                         : AnyShapeStyle(BiliPalette.subtleFill)
                                 )
                                 .frame(width: 40, height: 40)
@@ -634,14 +632,14 @@ struct DynamicFeedScreen: View {
                         .overlay {
                             Circle()
                                 .strokeBorder(
-                                    isAllSelected ? Color.accentColor.opacity(0.45) : BiliPalette.hairline,
+                                    isAllSelected ? Color.biliThemeAccent.opacity(0.45) : BiliPalette.hairline,
                                     lineWidth: isAllSelected ? 2 : 0.75
                                 )
                         }
 
                         Text("全部动态")
                             .font(.caption2.weight(isAllSelected ? .semibold : .regular))
-                            .foregroundStyle(isAllSelected ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(isAllSelected ? Color.biliThemeAccent : Color.secondary)
                             .lineLimit(1)
                     }
                     .frame(width: 66)
@@ -660,13 +658,13 @@ struct DynamicFeedScreen: View {
                                 .overlay {
                                     Circle()
                                         .strokeBorder(
-                                            isSelfSelected ? Color.accentColor : Color.clear,
+                                            isSelfSelected ? Color.biliThemeAccent : Color.clear,
                                             lineWidth: 2.2
                                         )
                                 }
                             Text("我")
                                 .font(.caption2.weight(isSelfSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelfSelected ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(isSelfSelected ? Color.biliThemeAccent : Color.secondary)
                                 .lineLimit(1)
                         }
                         .frame(width: 66)
@@ -691,7 +689,7 @@ struct DynamicFeedScreen: View {
                                         .overlay {
                                             Circle()
                                                 .strokeBorder(
-                                                    isSelected ? Color.accentColor : (up.isLive ? BiliPalette.biliPink.opacity(0.85) : Color.clear),
+                                                    isSelected ? Color.biliThemeAccent : (up.isLive ? BiliPalette.biliPink.opacity(0.85) : Color.clear),
                                                     lineWidth: isSelected ? 2.5 : 1.75
                                                 )
                                         }
@@ -706,7 +704,7 @@ struct DynamicFeedScreen: View {
                                             .offset(x: 1, y: -1)
                                     } else if up.hasUpdate {
                                         Circle()
-                                            .fill(Color.accentColor)
+                                            .fill(Color.biliThemeAccent)
                                             .frame(width: 8, height: 8)
                                             .overlay {
                                                 Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5)
@@ -717,7 +715,7 @@ struct DynamicFeedScreen: View {
 
                                 Text(up.uname)
                                     .font(.caption2.weight(isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(isSelected ? Color.biliThemeAccent : Color.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                             }
@@ -739,13 +737,6 @@ struct DynamicFeedScreen: View {
         .scrollIndicators(.hidden)
         .biliScrollEdgeEffect(.soft, for: .top)
         .frame(width: 82)
-        .background {
-            if reduceTransparency {
-                Color(nsColor: .controlBackgroundColor)
-            } else {
-                Rectangle().fill(.ultraThinMaterial)
-            }
-        }
     }
 
     // MARK: - Main Multi-Column Waterfall Content Area
@@ -766,7 +757,6 @@ struct DynamicFeedScreen: View {
                         }
                         .padding(BiliSpacing.md)
                     }
-                    .padding(.leading, 82)
                     .biliHideEnclosingScrollbars()
                 }
                 .scrollIndicators(.hidden)
@@ -791,7 +781,6 @@ struct DynamicFeedScreen: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(.leading, 82)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewModel.visibleItems.isEmpty {
                 VStack(spacing: 0) {
@@ -806,7 +795,6 @@ struct DynamicFeedScreen: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(.leading, 82)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let layoutMode = viewModel.settings?.dynamicLayoutMode ?? .adaptive
@@ -870,13 +858,12 @@ struct DynamicFeedScreen: View {
                             .padding(.bottom, BiliSpacing.lg)
                         }
                     }
-                    .padding(.leading, 82)
                     .biliHideEnclosingScrollbars()
                 }
                 .scrollIndicators(.hidden)
                 .biliScrollEdgeEffect(.soft, for: .top)
                 .onGeometryChange(for: CGFloat.self) { proxy in
-                    max(320, proxy.size.width - 82)
+                    max(320, proxy.size.width)
                 } action: { newWidth in
                     if abs(feedContentWidth - newWidth) > 2 {
                         feedContentWidth = newWidth
@@ -1168,10 +1155,10 @@ struct DynamicItemCardView: View {
                             .biliFont(.badge)
                             .lineLimit(1)
                     }
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.biliThemeAccent)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .background(Color.biliThemeAccent.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .help("查看话题 #\(item.topicName) 动态")
@@ -1197,7 +1184,7 @@ struct DynamicItemCardView: View {
                             }
                             .buttonStyle(.plain)
                             .biliFont(.meta)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.biliThemeAccent)
                         }
                     }
                 }
@@ -1558,10 +1545,10 @@ struct DynamicDetailView: View {
                             } label: {
                                 Label(item.topicName, systemImage: "number")
                                     .biliFont(.badge)
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(Color.biliThemeAccent)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
-                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                    .background(Color.biliThemeAccent.opacity(0.12), in: Capsule())
                             }
                             .buttonStyle(.plain)
                             .help("查看话题 #\(item.topicName) 动态")
@@ -1571,7 +1558,7 @@ struct DynamicDetailView: View {
                             NavigationLink(value: item.toArticleCardItem()) {
                                 HStack(spacing: 10) {
                                     Image(systemName: "doc.richtext.fill")
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(Color.biliThemeAccent)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.opusTitle.isEmpty ? "专栏全文阅读" : item.opusTitle)
                                             .biliFont(.rowTitle)
@@ -1583,7 +1570,7 @@ struct DynamicDetailView: View {
                                     Spacer()
                                     Text("阅读全文")
                                         .biliFont(.controlLabel)
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(Color.biliThemeAccent)
                                     Image(systemName: "chevron.right")
                                         .font(.caption)
                                         .foregroundStyle(.tertiary)
@@ -1958,7 +1945,7 @@ private struct DynamicOrigCardView: View {
             Text(orig.author.name.isEmpty ? "原 UP 主" : "@\(orig.author.name)")
                 .biliFont(.controlLabel)
                 .fontWeight(.medium)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Color.biliThemeAccent)
             if !orig.author.pubAction.isEmpty {
                 Text(orig.author.pubAction)
                     .biliFont(.meta)
@@ -2191,7 +2178,7 @@ private struct DynamicMediaPreviewSheetView: View {
                                     .overlay {
                                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                                             .strokeBorder(
-                                                idx == currentIndex ? Color.accentColor : Color.clear,
+                                                idx == currentIndex ? Color.biliThemeAccent : Color.clear,
                                                 lineWidth: 2.2
                                             )
                                     }
@@ -2304,7 +2291,7 @@ private struct DynamicVoteCardView: View {
             HStack(spacing: 6) {
                 Image(systemName: "chart.bar.xaxis")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Color.biliThemeAccent)
                 Text(detail?.title ?? (initialTitle.isEmpty ? "动态投票" : initialTitle))
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
@@ -2343,14 +2330,14 @@ private struct DynamicVoteCardView: View {
                             if showResults {
                                 GeometryReader { proxy in
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill((detail.myVotes.contains(option.index) ? Color.accentColor : Color.secondary).opacity(0.16))
+                                        .fill((detail.myVotes.contains(option.index) ? Color.biliThemeAccent : Color.secondary).opacity(0.16))
                                         .frame(width: max(4, proxy.size.width * ratio))
                                 }
                             }
                             HStack(spacing: 8) {
                                 Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
                                     .font(.caption)
-                                    .foregroundStyle(isChosen ? Color.accentColor : .secondary)
+                                    .foregroundStyle(isChosen ? Color.biliThemeAccent : .secondary)
                                 Text(option.desc)
                                     .font(.caption)
                                     .foregroundStyle(.primary)

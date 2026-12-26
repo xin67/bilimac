@@ -203,7 +203,7 @@ struct SpaceExtendedTabsSheetView: View {
             List(publicFavs) { folder in
                 HStack {
                     Image(systemName: "folder.fill")
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.biliThemeAccent)
                     Text(folder.title)
                         .font(.subheadline.weight(.medium))
                     Spacer()

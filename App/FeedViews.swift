@@ -1406,7 +1406,7 @@ struct SearchScreen: View {
               let range = attributed.range(of: trimmed, options: .caseInsensitive) else {
             return attributed
         }
-        attributed[range].foregroundColor = .accentColor
+        attributed[range].foregroundColor = .biliThemeAccent
         attributed[range].font = .callout.weight(.semibold)
         return attributed
     }
@@ -2324,7 +2324,7 @@ private struct SearchPgcCardView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor, in: Capsule())
+                                .background(Color.biliThemeAccent, in: Capsule())
                         }
                     }
 

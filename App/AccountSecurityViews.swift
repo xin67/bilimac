@@ -354,7 +354,7 @@ struct MultiAccountManagerView: View {
                         .opacity(0.75)
                     Image(systemName: "link.circle.fill")
                         .font(.caption)
-                        .foregroundStyle(.white, Color.accentColor)
+                        .foregroundStyle(.white, Color.biliThemeAccent)
                         .offset(x: 2, y: 2)
                 }
             } else {
@@ -468,7 +468,7 @@ struct MultiAccountManagerView: View {
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Color.accentColor, in: Capsule())
+                            .background(Color.biliThemeAccent, in: Capsule())
                     }
                     if account.vipStatus > 0 {
                         Text("大会员")
@@ -493,10 +493,10 @@ struct MultiAccountManagerView: View {
                         ForEach(roles, id: \.self) { role in
                             Text(role.displayTitle)
                                 .font(.caption2)
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(Color.biliThemeAccent)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
-                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                .background(Color.biliThemeAccent.opacity(0.12), in: Capsule())
                         }
                     }
                 }

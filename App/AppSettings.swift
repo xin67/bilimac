@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import BiliAPI
+import BiliDesign
 import BiliMedia
 
 @MainActor
@@ -334,6 +335,7 @@ final class AppSettings {
         static let customDownloadDir = "bilimac.pref.customDownloadDir"
         static let showMenuBarExtra = "bilimac.pref.showMenuBarExtra"
         static let minimizeToTray = "bilimac.pref.minimizeToTray"
+        static let quitOnCloseWindow = "bilimac.pref.quitOnCloseWindow"
         static let sidebarOrder = "bilimac.pref.sidebarOrder"
         static let hiddenSidebarItems = "bilimac.pref.hiddenSidebarItems"
         static let customAccentHex = "bilimac.pref.customAccentHex"
@@ -343,8 +345,10 @@ final class AppSettings {
         static let previewLivePhoto = "bilimac.pref.previewLivePhoto"
     }
 
+    static let autoQualityQN = 0
     static let supportedRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
     static let qualityPresets: [(qn: Int, label: String)] = [
+        (0, "自动（杜比 > HDR > 最高）"),
         (129, "HDR Vivid"),
         (127, "8K 超高清"),
         (126, "杜比视界"),
@@ -754,6 +758,9 @@ final class AppSettings {
     var minimizeToTray: Bool {
         didSet { defaults.set(minimizeToTray, forKey: Keys.minimizeToTray) }
     }
+    var quitOnCloseWindow: Bool {
+        didSet { defaults.set(quitOnCloseWindow, forKey: Keys.quitOnCloseWindow) }
+    }
     var sidebarOrder: [String] {
         didSet { defaults.set(sidebarOrder, forKey: Keys.sidebarOrder) }
     }
@@ -761,7 +768,10 @@ final class AppSettings {
         didSet { defaults.set(hiddenSidebarItems, forKey: Keys.hiddenSidebarItems) }
     }
     var customAccentHex: String {
-        didSet { defaults.set(customAccentHex, forKey: Keys.customAccentHex) }
+        didSet {
+            defaults.set(customAccentHex, forKey: Keys.customAccentHex)
+            BiliThemeAccentStore.update(hex: customAccentHex)
+        }
     }
     var pureBlackTheme: Bool {
         didSet { defaults.set(pureBlackTheme, forKey: Keys.pureBlackTheme) }
@@ -854,8 +864,11 @@ final class AppSettings {
         self.tryLook1080P = defaults.object(forKey: Keys.tryLook1080P) as? Bool ?? true
         self.cdnPreference = VideoCDNPreference(rawValue: defaults.string(forKey: Keys.cdnPreference) ?? "") ?? .auto
         self.audioIgnoreCDN = defaults.bool(forKey: Keys.audioIgnoreCDN)
-        let storedQuality = defaults.integer(forKey: Keys.defaultQuality)
-        self.defaultQuality = storedQuality > 0 ? storedQuality : 80
+        if defaults.object(forKey: Keys.defaultQuality) != nil {
+            self.defaultQuality = max(0, defaults.integer(forKey: Keys.defaultQuality))
+        } else {
+            self.defaultQuality = 80
+        }
         self.preferredCodec = VideoCodecPreference(rawValue: defaults.string(forKey: Keys.preferredCodec) ?? "") ?? .auto
         self.preferredAudioQuality = AudioQualityPreference(rawValue: defaults.string(forKey: Keys.preferredAudioQuality) ?? "") ?? .auto
         self.preferHighFrameRate = defaults.object(forKey: Keys.preferHighFrameRate) as? Bool ?? true
@@ -997,9 +1010,12 @@ final class AppSettings {
         self.customDownloadDir = defaults.string(forKey: Keys.customDownloadDir) ?? ""
         self.showMenuBarExtra = defaults.object(forKey: Keys.showMenuBarExtra) as? Bool ?? true
         self.minimizeToTray = defaults.bool(forKey: Keys.minimizeToTray)
+        self.quitOnCloseWindow = defaults.object(forKey: Keys.quitOnCloseWindow) as? Bool ?? false
         self.sidebarOrder = defaults.stringArray(forKey: Keys.sidebarOrder) ?? []
         self.hiddenSidebarItems = defaults.stringArray(forKey: Keys.hiddenSidebarItems) ?? []
-        self.customAccentHex = defaults.string(forKey: Keys.customAccentHex) ?? ""
+        let loadedAccentHex = defaults.string(forKey: Keys.customAccentHex) ?? ""
+        self.customAccentHex = loadedAccentHex
+        BiliThemeAccentStore.update(hex: loadedAccentHex)
         self.pureBlackTheme = defaults.bool(forKey: Keys.pureBlackTheme)
         let storedScale = defaults.integer(forKey: Keys.uiScalePercent)
         self.uiScalePercent = storedScale >= 80 ? min(130, storedScale) : 100

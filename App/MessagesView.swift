@@ -568,7 +568,7 @@ struct MessagesScreen: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
-                                    .background(Color.accentColor, in: Capsule())
+                                    .background(Color.biliThemeAccent, in: Capsule())
                             }
                         }
                         Text(session.lastMessageText)
@@ -655,7 +655,7 @@ struct MessagesScreen: View {
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 8)
                                             .background(
-                                                isMine ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06),
+                                                isMine ? Color.biliThemeAccent.opacity(0.22) : Color.primary.opacity(0.06),
                                                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                                             )
                                             .contextMenu {

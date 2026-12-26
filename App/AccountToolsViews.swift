@@ -220,7 +220,7 @@ struct AccountCenterScreen: View {
                                     .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
-                                    .background(Color.accentColor, in: Capsule())
+                                    .background(Color.biliThemeAccent, in: Capsule())
                             }
                             if user.vipStatus > 0 {
                                 Text("大会员")
@@ -634,7 +634,7 @@ struct AccountCenterScreen: View {
                                 HStack(spacing: 6) {
                                     Text("\(medal.medalName) Lv.\(medal.level)")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(medal.isLighted ? Color.accentColor : Color.secondary)
+                                        .foregroundStyle(medal.isLighted ? Color.biliThemeAccent : Color.secondary)
                                     if medal.isWearing {
                                         Text("佩戴中")
                                             .font(.caption2.weight(.semibold))

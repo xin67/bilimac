@@ -230,7 +230,7 @@ struct CloudDanmakuFilterSheetView: View {
                                 .font(.caption2)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                .background(Color.biliThemeAccent.opacity(0.14), in: Capsule())
                             Text(rule.filter)
                                 .font(.subheadline)
                             Spacer()
