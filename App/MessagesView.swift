@@ -122,6 +122,7 @@ final class MessagesViewModel {
     var errorMessage: String?
 
     private var requestGeneration = 0
+    private var threadGeneration: UInt64 = 0
     private var loadedTabs: Set<MessagesTab> = []
     private var cachedSystemMessages: [MessagesTab: [SystemMessageItem]] = [:]
     private var cachedThreads: [Int64: [WhisperMessage]] = [:]
@@ -160,6 +161,9 @@ final class MessagesViewModel {
         }
         if !loadedTabs.contains(tab) {
             await refresh()
+        } else {
+            requestGeneration += 1
+            isLoading = false
         }
     }
 
@@ -228,6 +232,8 @@ final class MessagesViewModel {
         selectedSession = session
         clearLocalUnread(for: session.talkerId)
         if let cached = cachedThreads[session.talkerId] {
+            threadGeneration &+= 1
+            isLoadingThread = false
             sessionMessages = cached
             let lastSeq = cached.last?.msgSeqno ?? 0
             Task { await ackSessionRead(session, ackSeqno: lastSeq) }
@@ -238,12 +244,20 @@ final class MessagesViewModel {
 
     func loadThread(for session: WhisperSession, force: Bool = true) async {
         if !force, let cached = cachedThreads[session.talkerId] {
+            threadGeneration &+= 1
+            isLoadingThread = false
             sessionMessages = cached
             await ackSessionRead(session, ackSeqno: cached.last?.msgSeqno ?? 0)
             return
         }
+        threadGeneration &+= 1
+        let gen = threadGeneration
         isLoadingThread = true
-        defer { isLoadingThread = false }
+        defer {
+            if gen == threadGeneration {
+                isLoadingThread = false
+            }
+        }
         do {
             let fetched = try await messageService.fetchSessionMessages(
                 talkerId: session.talkerId,
@@ -251,12 +265,14 @@ final class MessagesViewModel {
                 size: 30
             )
             cachedThreads[session.talkerId] = fetched
+            guard gen == threadGeneration else { return }
             if selectedSession?.talkerId == session.talkerId {
                 sessionMessages = fetched
             }
             clearLocalUnread(for: session.talkerId)
             await ackSessionRead(session, ackSeqno: fetched.last?.msgSeqno ?? 0)
         } catch {
+            guard gen == threadGeneration else { return }
             toastCenter.show("加载私信记录失败：\(error.localizedDescription)", systemImage: "exclamationmark.triangle.fill")
         }
     }

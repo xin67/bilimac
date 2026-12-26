@@ -4,7 +4,7 @@
 
 ## 1. 设计目标
 
-BiliMac 是一款面向 **macOS 14.0+** 的原生 SwiftUI / Swift 6 第三方 Bilibili 桌面客户端：
+BiliMac 是一款面向 **macOS 26.0+** 的原生 SwiftUI / Swift 6.2 第三方 Bilibili 桌面客户端（最后支持 macOS 14+ 的版本归档在 `legacy/macos14` 分支 / `macos14-final` 标签）：
 - **协议与接口能力**：完整覆盖 B 站 Web WBI REST、App Sign REST 与 HTTP/2 gRPC 协议、多账号分流、风控激活、弹幕与 SponsorBlock。
 - **原生工程化与播放体验**：采用本地多包 Swift Package 架构，支持多窗口独立播放、`AVPlayer` + macOS `libmpv`（`CAMetalLayer` / MoltenVK）双播放内核切换、系统媒体键控制与完整键盘快捷键。
 
@@ -155,12 +155,14 @@ BiliMac/
 │           ├── BiliSpacing.swift       # 统一布局间距常量
 │           ├── BiliRadius.swift        # 连续圆角与同心圆角阶梯常量
 │           ├── BiliTypography.swift    # Apple HIG macOS 语义字阶（SF Pro/PingFang SC、SF Rounded、New York 衬线、SF Mono，严格 >=10pt）
-│           ├── BiliGlass.swift         # macOS 26/27 Liquid Glass 容器/形变/滚动边缘/背景延展/同心裁剪与 ToolbarSpacer 原语（兼容 macOS 14+）
+│           ├── BiliGlass.swift         # 纯原生 macOS 26+ Liquid Glass 容器/形变/滚动边缘/背景延展/同心裁剪与 ToolbarSpacer 原语
 │           ├── BiliDesignSystem.swift  # 双层光学表面（BiliCardSurface vs BiliFloatingGlass）、弹窗头、色板、头像与缓存图片组件
 │           ├── BiliToast.swift         # 全局顶部悬浮液态玻璃胶囊提示组件（含 Materialize 过渡与减弱动态降级）
 │           └── LatexToUnicodeConverter.swift # 评论与动态 LaTeX 数学公式原生 Unicode 轻量渲染转换器（M16）
 ├── Scripts/
-│   └── verify.sh                   # 本地 4 道验证门禁脚本
+│   ├── verify.sh                   # 本地 4 道验证门禁脚本
+│   ├── generate_icons.swift        # 浅色/深色双套 .iconset 与 ImageIO .icns 生成脚本
+│   └── package_app.sh              # Release 打包脚本（默认 -O/-dead_strip/strip -x/Assets.car/codesign）
 └── docs/
     ├── specs/                      # Gemini 输出的阶段规格书（M0 ~ M11）
     └── handoff/
@@ -172,4 +174,5 @@ BiliMac/
 
 - **网络层**：基于 `URLSession`（原生支持 HTTP/2、TLS 1.3、`br`/`gzip`）与 Swift `actor`，避免引入第三方重型网络框架。
 - **双播放内核**：统一抽象 `@MainActor protocol PlaybackEngine`；`AVPlayer` 负责低功耗点播与系统原生画中画，macOS `libmpv` + `libass` 负责全格式硬解、高级弹幕渲染与超分着色器。
+- **纯 macOS 26+ 打包与体积控制**：全仓库锁定 `macOS 26.0+` 与 `Swift 6.2`，通过 `Scripts/package_app.sh` 统一执行图标生成、`Assets.car` 编译/预编译兜底、默认 `-O` + `-dead_strip` + `strip -x` 瘦身以及 `codesign --verify --deep --strict` 严格验签。
 - **验证门禁**：通过 `./Scripts/verify.sh` 统一执行单元测试、完整构建、文档同步检查与代码洁净度检查。

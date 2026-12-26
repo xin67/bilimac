@@ -484,6 +484,7 @@ private struct ContentView: View {
     private struct AudioDeepLinkDestination: Identifiable { let id: Int64 }
 
     @State private var isBootstrapReady = false
+    @State private var lastSectionChangeAt: Date = .distantPast
     @State private var unreadDynamicCount = 0
     @State private var unreadMessageSummary = MessageUnreadSummary()
     @State private var webSheetDestination: WebSheetDestination?
@@ -706,6 +707,7 @@ private struct ContentView: View {
             handleDeepLink(url)
         }
         .onChange(of: selectedSection) { _, newSection in
+            lastSectionChangeAt = Date()
             navigationPath = NavigationPath()
             if newSection == .dynamic {
                 unreadDynamicCount = 0
@@ -758,8 +760,8 @@ private struct ContentView: View {
             DownloadManager.shared.updateBaseDirectory(customPath: settings.customDownloadDir)
             BiliCacheManager.performStartupMaintenance(maxCacheSizeMB: settings.maxCacheSizeMB)
             _ = try? await client.router.ensureAnonymousFingerprint(using: client)
-            isBootstrapReady = true
             await authViewModel.loadSavedSession()
+            isBootstrapReady = true
             await syncServerBlacklist()
             await refreshUnreadBadges()
             while !Task.isCancelled {
@@ -805,7 +807,10 @@ private struct ContentView: View {
         let hidden = Set(settings.hiddenSidebarItems)
         let visible = defaults.filter { !hidden.contains($0.rawValue) }
         guard !settings.sidebarOrder.isEmpty else { return visible }
-        let rank = Dictionary(uniqueKeysWithValues: settings.sidebarOrder.enumerated().map { ($0.element, $0.offset) })
+        let rank = Dictionary(
+            settings.sidebarOrder.enumerated().map { ($0.element, $0.offset) },
+            uniquingKeysWith: { first, _ in first }
+        )
         return visible.sorted { (rank[$0.rawValue] ?? Int.max) < (rank[$1.rawValue] ?? Int.max) }
     }
 
@@ -848,6 +853,8 @@ private struct ContentView: View {
 
     private func handleSidebarTap(_ section: SidebarSection) {
         guard selectedSection == section else { return }
+        // 刚通过点击切换过来的首次选中事件不触发重载，仅再次点击当前已选侧边栏项时才回到顶部或刷新
+        guard Date().timeIntervalSince(lastSectionChangeAt) >= 0.35 else { return }
         if !navigationPath.isEmpty {
             navigationPath = NavigationPath()
             return

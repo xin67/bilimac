@@ -205,6 +205,9 @@ final class DynamicFeedViewModel {
         }
         let key = FeedCacheKey(type: feedType, hostMid: targetMid)
         if let cached = cachedPages[key] {
+            requestGeneration += 1
+            isLoading = false
+            isLoadingMore = false
             items = cached.items
             nextOffset = cached.nextOffset
             hasMore = cached.hasMore
@@ -221,6 +224,9 @@ final class DynamicFeedViewModel {
         feedType = newType
         let key = FeedCacheKey(type: newType, hostMid: selectedUpMid)
         if let cached = cachedPages[key] {
+            requestGeneration += 1
+            isLoading = false
+            isLoadingMore = false
             items = cached.items
             nextOffset = cached.nextOffset
             hasMore = cached.hasMore
@@ -278,7 +284,11 @@ final class DynamicFeedViewModel {
         let gen = requestGeneration
         isLoadingMore = true
         errorMessage = nil
-        defer { isLoadingMore = false }
+        defer {
+            if gen == requestGeneration {
+                isLoadingMore = false
+            }
+        }
 
         do {
             let page = try await dynamicService.fetchFeed(
@@ -299,6 +309,7 @@ final class DynamicFeedViewModel {
                 hasMore: hasMore
             )
         } catch {
+            guard gen == requestGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }

@@ -24,7 +24,11 @@ public struct WebDAVConfig: Codable, Equatable, Sendable {
 }
 
 public struct WebDAVSyncService: Sendable {
-    public init() {}
+    private let session: URLSession
+
+    public init(sessionConfiguration: URLSessionConfiguration = .ephemeral) {
+        self.session = URLSession(configuration: sessionConfiguration)
+    }
 
     public func upload(data: Data, config: WebDAVConfig) async throws {
         let targetURL = try buildTargetURL(config: config)
@@ -34,7 +38,7 @@ public struct WebDAVSyncService: Sendable {
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         applyAuth(to: &request, config: config)
 
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (_, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BiliAPIError.httpStatus(0)
         }
@@ -49,7 +53,7 @@ public struct WebDAVSyncService: Sendable {
         request.httpMethod = "GET"
         applyAuth(to: &request, config: config)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BiliAPIError.httpStatus(0)
         }
@@ -61,7 +65,10 @@ public struct WebDAVSyncService: Sendable {
 
     private func buildTargetURL(config: WebDAVConfig) throws -> URL {
         let trimmedBase = config.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBase.isEmpty, var baseURL = URL(string: trimmedBase) else {
+        guard !trimmedBase.isEmpty,
+              var baseURL = URL(string: trimmedBase),
+              baseURL.scheme?.lowercased() == "https",
+              let host = baseURL.host, !host.isEmpty else {
             throw BiliAPIError.invalidURL
         }
         let cleanFile = config.fileName.trimmingCharacters(in: .whitespacesAndNewlines)

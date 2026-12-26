@@ -6,10 +6,15 @@ public actor LiveDanmakuClient {
     private var heartbeatTask: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
     private var continuation: AsyncStream<LiveRealtimeEvent>.Continuation?
+    private var connectionID: UInt64 = 0
     private let session: URLSession
 
     public init(sessionConfiguration: URLSessionConfiguration = .ephemeral) {
         self.session = URLSession(configuration: sessionConfiguration)
+    }
+
+    deinit {
+        session.invalidateAndCancel()
     }
 
     public func connect(
@@ -20,8 +25,14 @@ public actor LiveDanmakuClient {
     ) -> AsyncStream<LiveRealtimeEvent> {
         disconnect()
 
+        connectionID &+= 1
+        let activeConnectionID = connectionID
+
         let (stream, cont) = AsyncStream<LiveRealtimeEvent>.makeStream()
         self.continuation = cont
+        cont.onTermination = { [weak self] _ in
+            Task { await self?.disconnect(ifConnectionID: activeConnectionID) }
+        }
 
         guard !serverInfo.hosts.isEmpty else {
             cont.yield(.disconnected("暂无可用的直播弹幕服务器"))
@@ -31,6 +42,7 @@ public actor LiveDanmakuClient {
 
         self.receiveTask = Task { [weak self] in
             await self?.connectWithFailoverAndReconnect(
+                connectionID: activeConnectionID,
                 roomId: roomId,
                 uid: uid,
                 buvid: buvid,
@@ -42,6 +54,7 @@ public actor LiveDanmakuClient {
     }
 
     private func connectWithFailoverAndReconnect(
+        connectionID activeConnectionID: UInt64,
         roomId: Int64,
         uid: Int64,
         buvid: String,
@@ -52,12 +65,12 @@ public actor LiveDanmakuClient {
         var hostCursor = 0
         var reconnectAttempt = 0
 
-        while !Task.isCancelled {
+        while !Task.isCancelled && self.connectionID == activeConnectionID {
             let targetHost = hosts[hostCursor % hosts.count]
             hostCursor += 1
 
             guard let wsURL = URL(string: "wss://\(targetHost.host):\(targetHost.wssPort)/sub") else {
-                if hostCursor >= hosts.count {
+                if hostCursor >= hosts.count, self.connectionID == activeConnectionID {
                     continuation?.yield(.disconnected("弹幕服务器地址无效"))
                     continuation?.finish()
                     return
@@ -69,6 +82,10 @@ public actor LiveDanmakuClient {
             request.setValue(BiliAppCreds.webUserAgent, forHTTPHeaderField: "User-Agent")
 
             let task = session.webSocketTask(with: request)
+            guard !Task.isCancelled && self.connectionID == activeConnectionID else {
+                task.cancel(with: .normalClosure, reason: nil)
+                return
+            }
             self.webSocketTask = task
             task.resume()
 
@@ -95,16 +112,17 @@ public actor LiveDanmakuClient {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(30))
                     guard !Task.isCancelled else { return }
-                    await self?.sendHeartbeat()
+                    await self?.sendHeartbeat(for: activeConnectionID)
                 }
             }
 
             var receivedAnyPacket = false
             var lastError: Error?
 
-            while !Task.isCancelled {
+            while !Task.isCancelled && self.connectionID == activeConnectionID {
                 do {
                     let message = try await task.receive()
+                    guard !Task.isCancelled && self.connectionID == activeConnectionID else { break }
                     if !receivedAnyPacket {
                         receivedAnyPacket = true
                         reconnectAttempt = 0
@@ -132,9 +150,10 @@ public actor LiveDanmakuClient {
                 }
             }
 
+            task.cancel(with: .normalClosure, reason: nil)
+            guard self.connectionID == activeConnectionID else { return }
             heartbeatTask?.cancel()
             heartbeatTask = nil
-            task.cancel(with: .normalClosure, reason: nil)
             if webSocketTask === task {
                 webSocketTask = nil
             }
@@ -159,6 +178,7 @@ public actor LiveDanmakuClient {
     }
 
     public func disconnect() {
+        connectionID &+= 1
         heartbeatTask?.cancel()
         heartbeatTask = nil
         receiveTask?.cancel()
@@ -169,8 +189,13 @@ public actor LiveDanmakuClient {
         continuation = nil
     }
 
-    private func sendHeartbeat() {
-        guard let task = webSocketTask else { return }
+    private func disconnect(ifConnectionID targetID: UInt64) {
+        guard connectionID == targetID else { return }
+        disconnect()
+    }
+
+    private func sendHeartbeat(for activeConnectionID: UInt64) {
+        guard connectionID == activeConnectionID, let task = webSocketTask else { return }
         let packet = Self.encodePacket(operation: 2, body: Data("[object Object]".utf8))
         task.send(.data(packet)) { _ in }
     }
@@ -189,7 +214,8 @@ public actor LiveDanmakuClient {
         return data
     }
 
-    public static func decodePackets(from rawData: Data) -> [LiveRealtimeEvent] {
+    public static func decodePackets(from rawData: Data, depth: Int = 0) -> [LiveRealtimeEvent] {
+        guard depth < 3 else { return [] }
         var events: [LiveRealtimeEvent] = []
         var offset = 0
 
@@ -199,7 +225,10 @@ public actor LiveDanmakuClient {
             let protoVersion = rawData.readUInt16BigEndian(at: offset + 6)
             let operation = rawData.readUInt32BigEndian(at: offset + 8)
 
-            guard packetLength >= 16, headerLength >= 16, offset + packetLength <= rawData.count else {
+            guard packetLength >= 16,
+                  headerLength >= 16,
+                  headerLength <= packetLength,
+                  offset + packetLength <= rawData.count else {
                 break
             }
 
@@ -216,11 +245,11 @@ public actor LiveDanmakuClient {
             case 5:
                 if protoVersion == 2 {
                     if let inflated = decompress(body, algorithm: COMPRESSION_ZLIB) {
-                        events.append(contentsOf: decodePackets(from: inflated))
+                        events.append(contentsOf: decodePackets(from: inflated, depth: depth + 1))
                     }
                 } else if protoVersion == 3 {
                     if let inflated = decompress(body, algorithm: COMPRESSION_BROTLI) {
-                        events.append(contentsOf: decodePackets(from: inflated))
+                        events.append(contentsOf: decodePackets(from: inflated, depth: depth + 1))
                     }
                 } else {
                     if let event = parseCommandJSON(body) {

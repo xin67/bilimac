@@ -603,7 +603,7 @@ public struct AuthService: Sendable {
             return list.sorted { $0.mid < $1.mid }
         }
 
-        let poolByMid = Dictionary(uniqueKeysWithValues: fetchedPool.map { ($0.mid, $0) })
+        let poolByMid = Dictionary(fetchedPool.map { ($0.mid, $0) }, uniquingKeysWith: { _, latest in latest })
         var bindings: [AccountRole: AccountRoleBinding] = [:]
         for role in [AccountRole.main, .recommend, .video, .heartbeat] {
             let direct = try? await client.router.credentials(for: role)
@@ -769,6 +769,23 @@ public struct AuthService: Sendable {
         cid: String = "86",
         role: AccountRole = .main
     ) async throws -> BiliCredentials {
+        try await loginByAppSms(
+            captchaKey: captchaKey,
+            tel: tel,
+            code: code,
+            cid: cid,
+            targetRole: role
+        )
+    }
+
+    /// 原生 App 短信登录；当 `targetRole == nil` 时仅存入账号池，不覆盖任何现有角色绑定。
+    public func loginByAppSms(
+        captchaKey: String,
+        tel: String,
+        code: String,
+        cid: String = "86",
+        targetRole: AccountRole?
+    ) async throws -> BiliCredentials {
         guard let url = URL(string: "\(BiliHost.passport)/x/passport-login/login/sms") else {
             throw BiliAPIError.invalidURL
         }
@@ -816,7 +833,14 @@ public struct AuthService: Sendable {
             refreshToken: payload.tokenInfo?.refreshToken ?? payload.refreshToken,
             cookies: cookies
         )
-        try await client.router.saveCredentials(creds, for: role)
+        guard creds.mid > 0, creds.isLoggedIn else {
+            throw BiliAPIError.apiError(code: -101, message: "登录凭证不完整或未返回有效会话，请重试或切换至网页登录")
+        }
+        if let targetRole {
+            try await client.router.saveCredentials(creds, for: targetRole)
+        } else {
+            try await client.router.saveAccountToPool(creds)
+        }
         return creds
     }
 }

@@ -157,6 +157,11 @@ final class FeedViewModel {
             weekly: selectedWeeklyNumber
         )
         if let cached = cachedPopularItems[key], !cached.isEmpty {
+            backgroundPrefetchTask?.cancel()
+            backgroundPrefetchTask = nil
+            requestGeneration += 1
+            isLoading = false
+            isLoadingMore = false
             items = cached
             errorMessage = nil
             hasCompletedInitialAttempt = true
@@ -328,7 +333,11 @@ final class FeedViewModel {
         let gen = requestGeneration
         isLoadingMore = true
         errorMessage = nil
-        defer { isLoadingMore = false }
+        defer {
+            if gen == requestGeneration {
+                isLoadingMore = false
+            }
+        }
 
         do {
             let moreItems: [VideoCardItem]
@@ -373,6 +382,7 @@ final class FeedViewModel {
                 cachedPopularItems["hot"] = items
             }
         } catch {
+            guard gen == requestGeneration else { return }
             if Self.isCancellationError(error) || Task.isCancelled {
                 return
             }

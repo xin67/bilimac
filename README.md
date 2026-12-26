@@ -33,7 +33,7 @@
 ## 核心特性
 
 ### 原生 macOS 体验与 Liquid Glass 视觉
-- **Apple Liquid Glass 光学体系**：适配 macOS 26/27 原生玻璃材质（`GlassEffectContainer`、Clear Glass 播放器 HUD、`.backgroundExtensionEffect()`、`.safeAreaBar` 与同心圆角），同时向下兼容 macOS 14+。
+- **纯原生 Apple Liquid Glass 光学体系**：面向 macOS 26+ 构建，直接使用原生玻璃材质（`GlassEffectContainer`、Clear Glass 播放器 HUD、`.backgroundExtensionEffect()`、`.safeAreaBar`、`.scrollEdgeEffectStyle` 与同心圆角），彻底移除旧系统降级 UI 代码，内置浅色/深色自适应应用图标（`Assets.car`）。
 - **桌面级交互与布局**：支持多窗口独立播放、可自由拖拽宽度的原生 `.inspector` 评论/推荐侧栏、原生系统设置窗口（`⌘,`）、菜单栏常驻、焦点安全全局播放快捷键与系统媒体键（`MPNowPlayingInfoCenter`）。
 - **原生字体排印**：基于 `BiliTypography` 语义字阶（SF Pro / PingFang SC、SF Pro Rounded 徽章与计时器、New York 衬线专栏阅读、SF Mono 技术编码）。
 
@@ -71,8 +71,8 @@
 
 ## 环境要求
 
-- **操作系统**：macOS 14.0 (Sonoma) 及以上（推荐 macOS 26/27 以体验完整 Liquid Glass 效果）
-- **工具链**：Swift 6.0+（Xcode 或 Xcode Command Line Tools）
+- **操作系统**：**macOS 26.0 及以上**（`main` 分支仅面向 macOS 26+ 构建；如需 macOS 14+ 兼容版本，请检出 `legacy/macos14` 分支或 `macos14-final` 标签）
+- **工具链**：Swift 6.2+（Xcode 或 Xcode Command Line Tools）
 - **可选依赖**：如需启用 `libmpv` 播放内核，可通过 Homebrew 安装：
   ```bash
   brew install mpv
@@ -99,11 +99,11 @@ swift run BiliMacApp
 ./Scripts/verify.sh
 ```
 
-### 4. 打包独立 `.app` 应用（Release）
+### 4. 打包独立 `.app` 应用（Release，体积优化 ~18 MB）
 ```bash
 ./Scripts/package_app.sh
 ```
-打包完成后会在 `dist/BiliMac.app` 生成带签名的独立 macOS 应用，可直接双击运行或拖入 `/Applications`（或运行 `./Scripts/package_app.sh --install` 直接安装到 `/Applications/BiliMac.app`）。
+脚本会自动生成浅色/深色图标、编译/复用 `Assets.car`、以默认 `-O` 编译并配合 `-Xlinker -dead_strip` + `strip -x` 精简二进制，最后完成 Ad-hoc 签名与严格校验。打包完成后会在 `dist/BiliMac.app` 生成独立 macOS 26+ 应用（运行 `./Scripts/package_app.sh --install` 可直接安装到 `/Applications/BiliMac.app`）。
 
 ---
 

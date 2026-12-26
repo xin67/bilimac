@@ -652,6 +652,7 @@ struct PgcSeasonDetailView: View {
 
     @State private var viewModel: PgcSeasonDetailViewModel
     @State private var activeInspectorTab: PgcInspectorTab = .playlist
+    @State private var hasVisitedCommentsTab = false
     @State private var isInspectorPresented = true
     @State private var isSynopsisExpanded = false
     @State private var isPresentingReviewsSheet = false
@@ -1284,30 +1285,44 @@ struct PgcSeasonDetailView: View {
         let activeAid = viewModel.currentEpisode?.aid ?? playerVM.detail?.aid ?? 0
         let replyCount = viewModel.detail?.stat.reply ?? 0
         let replyBadge = replyCount > 0 ? BiliNumberFormatter.formatCount(replyCount) : nil
+        let showingComments = activeInspectorTab == .comments
 
-        return Group {
-            switch activeInspectorTab {
-            case .comments:
-                if activeAid > 0 {
-                    CommentsPanelView(
-                        oid: activeAid,
-                        viewModel: playerVM.commentsViewModel,
-                        currentUserMid: playerVM.currentUserMid,
-                        toastCenter: viewModel.toastCenter,
-                        isCompactSidebar: true,
-                        onSeekTimestamp: { seconds in
-                            Task { await playerVM.seek(to: seconds) }
-                        }
-                    )
-                    .id(activeAid)
-                } else {
-                    ContentUnavailableView("正在加载当前剧集评论…", systemImage: "text.bubble")
+        return ZStack {
+            pgcPlaylistPanel
+                .opacity(showingComments ? 0 : 1)
+                .allowsHitTesting(!showingComments)
+                .accessibilityHidden(showingComments)
+
+            if hasVisitedCommentsTab || showingComments {
+                Group {
+                    if activeAid > 0 {
+                        CommentsPanelView(
+                            oid: activeAid,
+                            viewModel: playerVM.commentsViewModel,
+                            currentUserMid: playerVM.currentUserMid,
+                            toastCenter: viewModel.toastCenter,
+                            isCompactSidebar: true,
+                            onSeekTimestamp: { seconds in
+                                Task { await playerVM.seek(to: seconds) }
+                            }
+                        )
+                        .id(activeAid)
+                    } else {
+                        ContentUnavailableView("正在加载当前剧集评论…", systemImage: "text.bubble")
+                    }
                 }
-            case .playlist:
-                pgcPlaylistPanel
+                .opacity(showingComments ? 1 : 0)
+                .allowsHitTesting(showingComments)
+                .accessibilityHidden(!showingComments)
             }
         }
+        .transaction { $0.animation = nil }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: activeInspectorTab) { _, newTab in
+            if newTab == .comments {
+                hasVisitedCommentsTab = true
+            }
+        }
         .biliSafeAreaBar(edge: .top, spacing: 0) {
             BiliFilterChipBar(
                 options: [

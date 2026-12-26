@@ -1,4 +1,5 @@
 import AppKit
+import Security
 import SwiftUI
 import UniformTypeIdentifiers
 import BiliAPI
@@ -81,7 +82,8 @@ struct SettingsView: View {
     @State private var cacheStats: [CacheCategoryStats] = []
     @State private var isLoadingCache = false
     @State private var cacheStatusMessage: String?
-    @State private var cachedGLSLShaderCount: Int = 0
+    @State private var cachedGLSLShaderCount: Int? = nil
+    @State private var glslScanNonce: Int = 0
 
     @State private var shutdownTimerService = ShutdownTimerService()
     @State private var isPresentingShutdownTimer = false
@@ -94,7 +96,7 @@ struct SettingsView: View {
 
     @AppStorage("bilimac.webdav.server") private var webdavServer = ""
     @AppStorage("bilimac.webdav.username") private var webdavUsername = ""
-    @AppStorage("bilimac.webdav.password") private var webdavPassword = ""
+    @State private var webdavPassword = WebDAVPasswordKeychain.loadAndMigrateLegacy()
     @AppStorage("bilimac.webdav.filename") private var webdavFileName = "bilimac_settings.json"
     @State private var isSyncing = false
     @State private var syncStatusText: String?
@@ -776,7 +778,8 @@ struct SettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text("\(settings.glslShaderDirectoryPath)（已发现 \(cachedGLSLShaderCount) 个 .glsl 文件）")
+                            let suffix = cachedGLSLShaderCount.map { "已发现 \($0) 个 .glsl 文件" } ?? "正在扫描 .glsl 文件…"
+                            Text("\(settings.glslShaderDirectoryPath)（\(suffix)）")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -788,6 +791,11 @@ struct SettingsView: View {
                     }
                     .controlSize(.small)
                     if !settings.glslShaderDirectoryPath.isEmpty {
+                        Button("刷新") {
+                            cachedGLSLShaderCount = nil
+                            glslScanNonce &+= 1
+                        }
+                        .controlSize(.small)
                         Button("清除") {
                             settings.glslShaderDirectoryPath = ""
                         }
@@ -798,10 +806,15 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .task(id: settings.glslShaderDirectoryPath) {
+        .onAppear {
+            if !settings.glslShaderDirectoryPath.isEmpty {
+                glslScanNonce &+= 1
+            }
+        }
+        .task(id: "\(settings.glslShaderDirectoryPath)#\(glslScanNonce)") {
             let path = settings.glslShaderDirectoryPath
             guard !path.isEmpty else {
-                cachedGLSLShaderCount = 0
+                cachedGLSLShaderCount = nil
                 return
             }
             let count = await Task.detached(priority: .utility) {
@@ -1312,9 +1325,12 @@ struct SettingsView: View {
     private var webdavSection: some View {
         Form {
             Section("WebDAV 服务器配置") {
-                TextField("服务器目录地址", text: $webdavServer)
+                TextField("服务器目录地址（需 https://）", text: $webdavServer)
                 TextField("用户名", text: $webdavUsername)
-                SecureField("应用密码 / 授权码", text: $webdavPassword)
+                SecureField("应用密码 / 授权码（安全存储于钥匙串）", text: $webdavPassword)
+                    .onChange(of: webdavPassword) { _, newValue in
+                        WebDAVPasswordKeychain.save(newValue)
+                    }
                 TextField("备份文件名", text: $webdavFileName)
             }
 
@@ -1500,5 +1516,33 @@ struct SettingsView: View {
             return String(format: "%.1fx", rate)
         }
         return String(format: "%gx", rate)
+    }
+}
+
+private enum WebDAVPasswordKeychain {
+    private static let secretFileName = "webdav_password.enc"
+    private static let legacyDefaultsKey = "bilimac.webdav.password"
+
+    static func loadAndMigrateLegacy() -> String {
+        if let stored = load(), !stored.isEmpty {
+            if UserDefaults.standard.object(forKey: legacyDefaultsKey) != nil {
+                UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
+            }
+            return stored
+        }
+        if let legacy = UserDefaults.standard.string(forKey: legacyDefaultsKey), !legacy.isEmpty {
+            save(legacy)
+            UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
+            return legacy
+        }
+        return ""
+    }
+
+    static func load() -> String? {
+        EncryptedFileCredentialStore.loadLocalSecret(named: secretFileName)
+    }
+
+    static func save(_ password: String) {
+        EncryptedFileCredentialStore.saveLocalSecret(password, named: secretFileName)
     }
 }

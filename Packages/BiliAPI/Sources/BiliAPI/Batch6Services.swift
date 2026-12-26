@@ -92,7 +92,7 @@ public enum OfflineMediaAssetFormatter {
             items.append(
                 DanmakuItem(
                     id: id,
-                    progressMs: max(0, Int((seconds * 1000.0).rounded())),
+                    progressMs: seconds.isFinite ? Int(min(max(0, seconds * 1000.0), Double(Int.max / 2)).rounded()) : 0,
                     mode: mode,
                     fontSize: fontSize,
                     colorRGB: colorRGB,
@@ -154,7 +154,7 @@ public enum OfflineMediaAssetFormatter {
     }
 
     private static func formatVTTTimestamp(_ seconds: Double) -> String {
-        let totalMs = max(0, Int((seconds * 1000.0).rounded()))
+        let totalMs = seconds.isFinite ? Int(min(max(0, seconds * 1000.0), Double(Int.max / 2)).rounded()) : 0
         let hours = totalMs / 3_600_000
         let minutes = (totalMs % 3_600_000) / 60_000
         let secs = (totalMs % 60_000) / 1000

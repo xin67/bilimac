@@ -105,6 +105,8 @@ final class CommentsViewModel {
         }
     }
 
+    private var loadGeneration: UInt64 = 0
+
     init(replyService: ReplyService, replyType: Int = 1, settings: AppSettings? = nil) {
         self.replyService = replyService
         self.replyType = replyType > 0 ? replyType : 1
@@ -133,40 +135,59 @@ final class CommentsViewModel {
     }
 
     func refresh() async {
-        guard oid > 0, !isLoading else { return }
+        guard oid > 0 else { return }
+        loadGeneration &+= 1
+        let gen = loadGeneration
+        let targetOid = oid
+        let targetSort = sortMode.rawValue
         isLoading = true
+        isLoadingMore = false
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if gen == loadGeneration {
+                isLoading = false
+            }
+        }
 
         do {
-            currentPage = 1
             let fetched = try await replyService.fetchReplies(
-                oid: oid,
+                oid: targetOid,
                 type: replyType,
                 page: 1,
-                sort: sortMode.rawValue
+                sort: targetSort
             )
+            guard gen == loadGeneration else { return }
+            currentPage = 1
             comments = fetched
             hasMore = fetched.count >= 20
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func loadMore() async {
         guard oid > 0, hasMore, !isLoading, !isLoadingMore else { return }
+        let gen = loadGeneration
+        let targetOid = oid
+        let targetSort = sortMode.rawValue
+        let nextPage = currentPage + 1
         isLoadingMore = true
         errorMessage = nil
-        defer { isLoadingMore = false }
+        defer {
+            if gen == loadGeneration {
+                isLoadingMore = false
+            }
+        }
 
         do {
-            let nextPage = currentPage + 1
             let fetched = try await replyService.fetchReplies(
-                oid: oid,
+                oid: targetOid,
                 type: replyType,
                 page: nextPage,
-                sort: sortMode.rawValue
+                sort: targetSort
             )
+            guard gen == loadGeneration else { return }
             if fetched.isEmpty {
                 hasMore = false
                 return
@@ -178,6 +199,7 @@ final class CommentsViewModel {
             currentPage = nextPage
             hasMore = fetched.count >= 20
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -663,8 +685,9 @@ struct CommentsPanelView: View {
                 }
 
                 let foldLines = viewModel.settings?.commentFoldLines ?? 6
+                let charsPerLine = isCompactSidebar ? 14 : 26
                 let isLongComment = foldLines > 0 && (
-                    comment.message.count > foldLines * 26
+                    comment.message.count > foldLines * charsPerLine
                     || comment.message.filter { $0 == "\n" }.count >= foldLines
                 )
                 let isExpanded = expandedCommentIDs.contains(comment.rpid)
@@ -1414,6 +1437,8 @@ private final class SubRepliesViewModel {
         )
     }
 
+    private var loadGeneration: UInt64 = 0
+
     func persistDraft() {
         CommentDraftStore.shared.saveDraft(
             composerText,
@@ -1424,10 +1449,17 @@ private final class SubRepliesViewModel {
     }
 
     func refresh() async {
-        guard !isLoading else { return }
+        loadGeneration &+= 1
+        let gen = loadGeneration
+        let targetSort = sortMode.rawValue
         isLoading = true
+        isLoadingMore = false
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if gen == loadGeneration {
+                isLoading = false
+            }
+        }
 
         do {
             let page = try await replyService.fetchSubReplies(
@@ -1436,8 +1468,9 @@ private final class SubRepliesViewModel {
                 type: replyType,
                 page: 1,
                 pageSize: 20,
-                sort: sortMode.rawValue
+                sort: targetSort
             )
+            guard gen == loadGeneration else { return }
             if let fetchedRoot = page.root {
                 rootComment = fetchedRoot
             }
@@ -1446,26 +1479,34 @@ private final class SubRepliesViewModel {
             totalCount = page.totalCount
             hasMore = page.hasMore
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func loadMore() async {
         guard hasMore, !isLoading, !isLoadingMore else { return }
+        let gen = loadGeneration
+        let targetSort = sortMode.rawValue
+        let nextPage = currentPage + 1
         isLoadingMore = true
         errorMessage = nil
-        defer { isLoadingMore = false }
+        defer {
+            if gen == loadGeneration {
+                isLoadingMore = false
+            }
+        }
 
         do {
-            let nextPage = currentPage + 1
             let page = try await replyService.fetchSubReplies(
                 oid: oid,
                 root: rootComment.rpid,
                 type: replyType,
                 page: nextPage,
                 pageSize: 20,
-                sort: sortMode.rawValue
+                sort: targetSort
             )
+            guard gen == loadGeneration else { return }
             var existingIDs = Set(replies.map(\.id))
             for reply in page.replies where existingIDs.insert(reply.id).inserted {
                 replies.append(reply)
@@ -1474,6 +1515,7 @@ private final class SubRepliesViewModel {
             totalCount = page.totalCount
             hasMore = page.hasMore && !page.replies.isEmpty
         } catch {
+            guard gen == loadGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -2531,6 +2573,7 @@ private final class BiliEmoteImageCache {
 
     private init() {
         resizedCache.countLimit = 480
+        resizedCache.totalCostLimit = 16 * 1024 * 1024
     }
 
     func cachedResizedImage(url: String, pointHeight: CGFloat) -> NSImage? {
@@ -2559,7 +2602,8 @@ private final class BiliEmoteImageCache {
                 return nil
             }.value
             let finalImage = resized ?? Self.fallbackResize(raw, srcSize: srcSize, targetHeight: pointHeight)
-            self.resizedCache.setObject(finalImage, forKey: key as NSString)
+            let pixelCost = max(256, Int(finalImage.size.width * 2 * finalImage.size.height * 2 * 4))
+            self.resizedCache.setObject(finalImage, forKey: key as NSString, cost: pixelCost)
             return finalImage
         }
         inFlightTasks[key] = task
@@ -2651,6 +2695,7 @@ struct BiliRichEmoteTextView: View {
     private static let decoratedCache: NSCache<NSString, CachedAttributedBox> = {
         let c = NSCache<NSString, CachedAttributedBox>()
         c.countLimit = 600
+        c.totalCostLimit = 4 * 1024 * 1024
         return c
     }()
 
@@ -2784,7 +2829,7 @@ struct BiliRichEmoteTextView: View {
             }
         }
 
-        decoratedCache.setObject(CachedAttributedBox(attr), forKey: cacheKey)
+        decoratedCache.setObject(CachedAttributedBox(attr), forKey: cacheKey, cost: max(64, str.utf8.count * 4))
         return attr
     }
 

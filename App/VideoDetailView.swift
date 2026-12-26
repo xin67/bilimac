@@ -985,6 +985,11 @@ final class VideoDetailViewModel {
             activeEngine.pause()
             Task { await reportHeartbeatIfEligible(playType: 2, force: true) }
         } else {
+            if activeEngine.state == .ended {
+                hasHandledPlaybackEnd = false
+                danmakuController.reset(to: 0)
+                lastObservedTime = 0
+            }
             activeEngine.play()
         }
         pushNowPlayingMetadata()
@@ -1491,9 +1496,7 @@ final class VideoDetailViewModel {
             && effectiveDuration > Double(settings.skipOutroSeconds) + 30
             && playing
             && currentTime >= effectiveDuration - Double(settings.skipOutroSeconds)
-        let reachedEnd = activeEngine.state == .ended
-            || (effectiveDuration > 2 && currentTime >= effectiveDuration - 0.35 && !playing && lastObservedTime > 0)
-            || reachedSkipOutro
+        let reachedEnd = activeEngine.state == .ended || reachedSkipOutro
         if reachedEnd && !hasHandledPlaybackEnd && !isLoadingStream {
             if interactiveEdgeInfo != nil {
                 activeEngine.pause()
@@ -3185,6 +3188,7 @@ struct VideoDetailView: View {
     @State private var liveInspectorWidth: Double? = nil
     @State private var viewModel: VideoDetailViewModel
     @State private var activeSidebarTab: VideoSidebarTab
+    @State private var hasVisitedCommentsTab: Bool
     @State private var isDescriptionExpanded: Bool
     @State private var isInspectorPresented = true
     @State private var inspectorDragStartWidth: Double? = nil
@@ -3220,6 +3224,7 @@ struct VideoDetailView: View {
             )
         )
         _activeSidebarTab = State(initialValue: settings.defaultShowCommentsTab ? .comments : .related)
+        _hasVisitedCommentsTab = State(initialValue: settings.defaultShowCommentsTab)
         _isDescriptionExpanded = State(initialValue: settings.defaultExpandDescription)
         self.onGoHome = onGoHome
         self.onSearchTag = onSearchTag
@@ -4270,12 +4275,15 @@ struct VideoDetailView: View {
     private var inspectorContent: some View {
         let replyCount = viewModel.detail?.stat.reply ?? viewModel.seedItem.stat.reply
         let replyBadge = replyCount > 0 ? BiliNumberFormatter.formatCount(replyCount) : nil
+        let showingComments = activeSidebarTab == .comments
 
-        return Group {
-            switch activeSidebarTab {
-            case .related:
-                relatedVideosSidebarList
-            case .comments:
+        return ZStack {
+            relatedVideosSidebarList
+                .opacity(showingComments ? 0 : 1)
+                .allowsHitTesting(!showingComments)
+                .accessibilityHidden(showingComments)
+
+            if hasVisitedCommentsTab || showingComments {
                 CommentsPanelView(
                     oid: viewModel.detail?.aid ?? viewModel.seedItem.aid,
                     viewModel: viewModel.commentsViewModel,
@@ -4287,9 +4295,18 @@ struct VideoDetailView: View {
                         Task { await viewModel.seek(to: seconds) }
                     }
                 )
+                .opacity(showingComments ? 1 : 0)
+                .allowsHitTesting(showingComments)
+                .accessibilityHidden(!showingComments)
             }
         }
+        .transaction { $0.animation = nil }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: activeSidebarTab) { _, newTab in
+            if newTab == .comments {
+                hasVisitedCommentsTab = true
+            }
+        }
         .biliSafeAreaBar(edge: .top, spacing: 0) {
             BiliFilterChipBar(
                 options: [

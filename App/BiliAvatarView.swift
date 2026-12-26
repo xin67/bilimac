@@ -41,6 +41,26 @@ enum BiliImageVariant: Hashable, Sendable {
         "jpg", "jpeg", "png", "webp", "avif",
     ]
 
+    /// Stable cache key prefix separating decoded sizes even when CDN URLs cannot be rewritten.
+    var cacheKeyTag: String {
+        switch self {
+        case let .avatar(px):
+            return "av\(max(80, min(px, 240)))"
+        case .thumbnail:
+            return "thumb"
+        case .card:
+            return "card"
+        case .preview:
+            return "preview"
+        case .original:
+            return "orig"
+        }
+    }
+
+    func cacheKey(forResolvedURL resolvedURL: String) -> String {
+        resolvedURL.isEmpty ? "" : "\(cacheKeyTag)|\(resolvedURL)"
+    }
+
     /// Whether this variant should be written to the on-disk image cache.
     var shouldPersistToDisk: Bool {
         switch self {
@@ -170,15 +190,33 @@ private final class BiliImageCacheEvictionTracker: NSObject, NSCacheDelegate, @u
 final class BiliImageCache {
     static let shared = BiliImageCache()
 
+    private final class CancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        var isCancelled: Bool {
+            lock.withLock { cancelled }
+        }
+
+        func cancel() {
+            lock.withLock { cancelled = true }
+        }
+    }
+
+    @MainActor
     private final class InFlightEntry {
-        let task: Task<NSImage?, Never>
-        var waiters: Int = 0
-        init(task: Task<NSImage?, Never>) { self.task = task }
+        var task: Task<Void, Never>?
+        let cancelFlag = CancelFlag()
+        var waiters: [UUID: CheckedContinuation<NSImage?, Never>] = [:]
+        var isCancelled = false
+        var isCompleted = false
+        var result: NSImage? = nil
     }
 
     private let memoryCache = NSCache<NSString, NSImage>()
     private let evictionTracker = BiliImageCacheEvictionTracker()
     private var inFlightTasks: [String: InFlightEntry] = [:]
+    private var cacheGeneration: UInt64 = 0
     private let diskDirectory: URL
     private let session: URLSession
     private var diskBudgetBytes: Int64 = 48 * 1024 * 1024
@@ -219,16 +257,16 @@ final class BiliImageCache {
         diskDirectory
     }
 
-    /// Synchronous RAM lookup by already-resolved CDN key (zero redundant URL resolution).
-    func memoryImage(forResolvedKey key: String) -> NSImage? {
+    /// Synchronous RAM lookup by already-resolved cache key (zero redundant URL resolution).
+    func memoryImage(forCacheKey key: String) -> NSImage? {
         guard !key.isEmpty else { return nil }
         return memoryCache.object(forKey: key as NSString)
     }
 
     /// Synchronous RAM lookup — called directly in SwiftUI `body` for zero-frame-flicker rendering.
     func memoryImage(for rawURL: String, variant: BiliImageVariant = .card) -> NSImage? {
-        let key = variant.resolvedURLString(from: rawURL)
-        return memoryImage(forResolvedKey: key)
+        let resolvedURL = variant.resolvedURLString(from: rawURL)
+        return memoryImage(forCacheKey: variant.cacheKey(forResolvedURL: resolvedURL))
     }
 
     func storeInMemory(_ image: NSImage, for resolvedKey: String, cost: Int? = nil) {
@@ -268,53 +306,97 @@ final class BiliImageCache {
 
     /// Async lookup: Memory -> Disk -> Network (with ref-counted in-flight cancellation & background SHA256/ImageIO decode).
     func loadImage(for rawURL: String, variant: BiliImageVariant = .card) async -> NSImage? {
-        let key = variant.resolvedURLString(from: rawURL)
-        return await loadImage(forResolvedKey: key, variant: variant)
+        let resolvedURL = variant.resolvedURLString(from: rawURL)
+        return await loadImage(forResolvedURL: resolvedURL, variant: variant)
     }
 
-    func loadImage(forResolvedKey key: String, variant: BiliImageVariant = .card) async -> NSImage? {
-        guard !key.isEmpty, let url = URL(string: key) else { return nil }
+    private func completeEntry(_ entry: InFlightEntry, forKey key: String, result: NSImage?) {
+        guard !entry.isCompleted else { return }
+        entry.isCompleted = true
+        entry.result = result
+        if inFlightTasks[key] === entry {
+            inFlightTasks[key] = nil
+        }
+        let pending = Array(entry.waiters.values)
+        entry.waiters.removeAll()
+        for continuation in pending {
+            continuation.resume(returning: result)
+        }
+    }
+
+    private func cancelWaiter(_ waiterID: UUID, on entry: InFlightEntry, forKey key: String) {
+        if let continuation = entry.waiters.removeValue(forKey: waiterID) {
+            continuation.resume(returning: nil)
+        }
+        if entry.waiters.isEmpty && !entry.isCompleted {
+            entry.isCancelled = true
+            entry.cancelFlag.cancel()
+            entry.task?.cancel()
+            if inFlightTasks[key] === entry {
+                inFlightTasks[key] = nil
+            }
+        }
+    }
+
+    func loadImage(forResolvedURL resolvedURL: String, variant: BiliImageVariant = .card) async -> NSImage? {
+        guard !resolvedURL.isEmpty, let url = URL(string: resolvedURL) else { return nil }
+        guard !Task.isCancelled else { return nil }
+        let key = variant.cacheKey(forResolvedURL: resolvedURL)
 
         if let mem = memoryCache.object(forKey: key as NSString) {
             return mem
         }
 
         let entry: InFlightEntry
-        if let existing = inFlightTasks[key] {
+        if let existing = inFlightTasks[key], !existing.isCancelled, !existing.isCompleted {
             entry = existing
         } else {
             let dir = self.diskDirectory
             let session = self.session
             let maxPx = variant.maxDecodedPixelSize
             let persistToDisk = variant.shouldPersistToDisk
+            let gen = self.cacheGeneration
+            let created = InFlightEntry()
+            let cancelFlag = created.cancelFlag
+            inFlightTasks[key] = created
 
-            let task = Task<NSImage?, Never> {
-                guard !Task.isCancelled else { return nil }
+            created.task = Task<Void, Never> { [weak self, weak created] in
+                guard let self, let created else { return }
+                var finalImage: NSImage? = nil
+                defer {
+                    self.completeEntry(created, forKey: key, result: finalImage)
+                }
+
+                guard !Task.isCancelled && !cancelFlag.isCancelled else { return }
 
                 // 1. Hash disk path & check disk cache off main actor (only for disk-persisted variants)
                 let fileURL: URL? = persistToDisk ? await Task.detached(priority: .userInitiated) {
-                    Self.diskFileURL(for: key, in: dir)
+                    guard !cancelFlag.isCancelled else { return nil }
+                    return Self.diskFileURL(for: key, in: dir)
                 }.value : nil
 
                 if let fileURL {
-                    guard !Task.isCancelled else { return nil }
+                    guard !Task.isCancelled && !cancelFlag.isCancelled else { return }
                     let diskDecoded: (image: NSImage, decodedBytes: Int)? = await Task.detached(priority: .userInitiated) {
-                        guard !Task.isCancelled, let data = try? Data(contentsOf: fileURL) else { return nil }
+                        guard !cancelFlag.isCancelled, let data = try? Data(contentsOf: fileURL) else { return nil }
                         if let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
                            let modDate = values.contentModificationDate,
                            Date().timeIntervalSince(modDate) > 6 * 3600 {
                             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL.path)
                         }
-                        guard !Task.isCancelled else { return nil }
+                        guard !cancelFlag.isCancelled else { return nil }
                         return Self.decodeImageOffMainThread(from: data, maxPixelSize: maxPx)
                     }.value
-                    if let diskDecoded {
-                        self.storeInMemory(diskDecoded.image, for: key, cost: diskDecoded.decodedBytes)
-                        return diskDecoded.image
+                    if let diskDecoded, !Task.isCancelled, !cancelFlag.isCancelled {
+                        if self.cacheGeneration == gen {
+                            self.storeInMemory(diskDecoded.image, for: key, cost: diskDecoded.decodedBytes)
+                        }
+                        finalImage = diskDecoded.image
+                        return
                     }
                 }
 
-                guard !Task.isCancelled else { return nil }
+                guard !Task.isCancelled && !cancelFlag.isCancelled else { return }
 
                 // 2. Fetch compressed variant from network with Bilibili Referer + User-Agent
                 var request = URLRequest(url: url)
@@ -323,57 +405,56 @@ final class BiliImageCache {
 
                 do {
                     let (data, response) = try await session.data(for: request)
-                    guard !Task.isCancelled else { return nil }
+                    guard !Task.isCancelled && !cancelFlag.isCancelled else { return }
                     if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                        return nil
+                        return
                     }
                     let decoded: (image: NSImage, decodedBytes: Int)? = await Task.detached(priority: .userInitiated) {
-                        guard !Task.isCancelled else { return nil }
+                        guard !cancelFlag.isCancelled else { return nil }
                         return Self.decodeImageOffMainThread(from: data, maxPixelSize: maxPx)
                     }.value
-                    guard !Task.isCancelled, let decoded else { return nil }
-                    self.storeInMemory(decoded.image, for: key, cost: decoded.decodedBytes)
+                    guard !Task.isCancelled, !cancelFlag.isCancelled, let decoded else { return }
+                    if self.cacheGeneration == gen {
+                        self.storeInMemory(decoded.image, for: key, cost: decoded.decodedBytes)
 
-                    // 仅持久化常规缩略图/封面/头像，且单图超过 1 MB 不落盘，避免磁盘缓存膨胀
-                    if let fileURL, persistToDisk && data.count <= 1024 * 1024 {
-                        Task.detached(priority: .utility) {
-                            try? data.write(to: fileURL, options: .atomic)
-                        }
-                        self.writesSinceLastPrune += 1
-                        if self.writesSinceLastPrune >= 30 {
-                            self.writesSinceLastPrune = 0
-                            self.pruneDiskCacheInBackground(maxAgeDays: 3)
+                        // 仅持久化常规缩略图/封面/头像，且单图超过 1 MB 不落盘，避免磁盘缓存膨胀
+                        if let fileURL, persistToDisk && data.count <= 1024 * 1024 {
+                            Task.detached(priority: .utility) {
+                                try? data.write(to: fileURL, options: .atomic)
+                            }
+                            self.writesSinceLastPrune += 1
+                            if self.writesSinceLastPrune >= 30 {
+                                self.writesSinceLastPrune = 0
+                                self.pruneDiskCacheInBackground(maxAgeDays: 3)
+                            }
                         }
                     }
-                    return decoded.image
+                    finalImage = decoded.image
                 } catch {
-                    return nil
+                    finalImage = nil
                 }
             }
-
-            let created = InFlightEntry(task: task)
-            inFlightTasks[key] = created
             entry = created
         }
 
-        entry.waiters += 1
-        defer {
-            entry.waiters -= 1
-            if entry.waiters <= 0 {
-                if inFlightTasks[key] === entry {
-                    inFlightTasks[key] = nil
-                }
-                entry.task.cancel()
-            }
-        }
-
+        let waiterID = UUID()
         return await withTaskCancellationHandler {
-            await entry.task.value
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                if let current = self?.inFlightTasks[key], current.waiters <= 1 {
-                    current.task.cancel()
+            await withCheckedContinuation { continuation in
+                if entry.isCompleted {
+                    continuation.resume(returning: entry.result)
+                } else if Task.isCancelled || entry.isCancelled {
+                    continuation.resume(returning: nil)
+                    if entry.waiters.isEmpty && !entry.isCompleted {
+                        cancelWaiter(waiterID, on: entry, forKey: key)
+                    }
+                } else {
+                    entry.waiters[waiterID] = continuation
                 }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self, weak entry] in
+                guard let self, let entry else { return }
+                self.cancelWaiter(waiterID, on: entry, forKey: key)
             }
         }
     }
@@ -399,6 +480,7 @@ final class BiliImageCache {
     }
 
     func clearMemory() {
+        cacheGeneration &+= 1
         memoryCache.removeAllObjects()
         evictionTracker.reset()
     }
@@ -455,6 +537,21 @@ final class BiliImageCache {
 
     func clearAll() async {
         clearMemory()
+        let pendingEntries = Array(inFlightTasks.values)
+        inFlightTasks.removeAll()
+        for entry in pendingEntries {
+            entry.isCancelled = true
+            entry.cancelFlag.cancel()
+            entry.task?.cancel()
+            if !entry.isCompleted {
+                entry.isCompleted = true
+                let waiters = Array(entry.waiters.values)
+                entry.waiters.removeAll()
+                for continuation in waiters {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
         let dir = diskDirectory
         await Task.detached(priority: .utility) {
             let fm = FileManager.default
@@ -577,6 +674,7 @@ struct BiliCachedImage<Placeholder: View>: View {
     @ViewBuilder let placeholder: () -> Placeholder
 
     @State private var loadedImage: NSImage?
+    @State private var loadedKey: String = ""
     @State private var didFadeIn = false
 
     private var resolvedKey: String {
@@ -608,10 +706,12 @@ struct BiliCachedImage<Placeholder: View>: View {
     }
 
     var body: some View {
-        let key = resolvedKey
-        let syncMemImage = BiliImageCache.shared.memoryImage(forResolvedKey: key)
-        let resolvedImage = syncMemImage ?? loadedImage
-        let isImmediateHit = syncMemImage != nil
+        let resolvedURL = resolvedKey
+        let cacheKey = variant.cacheKey(forResolvedURL: resolvedURL)
+        let syncMemImage = BiliImageCache.shared.memoryImage(forCacheKey: cacheKey)
+        let retainedImage = (loadedKey == cacheKey) ? loadedImage : nil
+        let resolvedImage = syncMemImage ?? retainedImage
+        let isImmediateHit = (syncMemImage != nil) || (retainedImage != nil && didFadeIn)
 
         ZStack {
             if resolvedImage == nil || (!isImmediateHit && !didFadeIn) {
@@ -624,20 +724,31 @@ struct BiliCachedImage<Placeholder: View>: View {
                     .opacity((isImmediateHit || didFadeIn || reduceMotion) ? 1.0 : 0.0)
             }
         }
-        .task(id: key) {
-            guard !key.isEmpty else {
+        .task(id: cacheKey) {
+            guard !cacheKey.isEmpty else {
                 if loadedImage != nil { loadedImage = nil }
+                if !loadedKey.isEmpty { loadedKey = "" }
                 if didFadeIn { didFadeIn = false }
                 return
             }
-            // 命中内存缓存时直接返回，不修改 @State，避免滚动复用触发整卡二次重绘
-            if BiliImageCache.shared.memoryImage(forResolvedKey: key) != nil {
+            if let mem = BiliImageCache.shared.memoryImage(forCacheKey: cacheKey) {
+                if loadedKey != cacheKey || loadedImage !== mem {
+                    loadedKey = cacheKey
+                    loadedImage = mem
+                }
+                if !didFadeIn { didFadeIn = true }
+                return
+            }
+            if loadedKey == cacheKey, loadedImage != nil {
+                if !didFadeIn { didFadeIn = true }
                 return
             }
             if loadedImage != nil { loadedImage = nil }
+            if !loadedKey.isEmpty { loadedKey = "" }
             if didFadeIn { didFadeIn = false }
-            let fetched = await BiliImageCache.shared.loadImage(forResolvedKey: key, variant: variant)
+            let fetched = await BiliImageCache.shared.loadImage(forResolvedURL: resolvedURL, variant: variant)
             guard !Task.isCancelled else { return }
+            loadedKey = cacheKey
             loadedImage = fetched
             if fetched != nil {
                 if reduceMotion {
@@ -689,6 +800,7 @@ struct BiliAvatarView: View {
     var size: CGFloat = 36
 
     @State private var loadedImage: NSImage?
+    @State private var loadedKey: String = ""
     @State private var didFadeIn = false
 
     private var avatarVariant: BiliImageVariant {
@@ -701,10 +813,12 @@ struct BiliAvatarView: View {
 
     var body: some View {
         let variant = avatarVariant
-        let key = variant.resolvedURLString(from: urlString)
-        let syncMemImage = BiliImageCache.shared.memoryImage(forResolvedKey: key)
-        let resolvedImage = syncMemImage ?? loadedImage
-        let isImmediateHit = syncMemImage != nil
+        let resolvedURL = variant.resolvedURLString(from: urlString)
+        let cacheKey = variant.cacheKey(forResolvedURL: resolvedURL)
+        let syncMemImage = BiliImageCache.shared.memoryImage(forCacheKey: cacheKey)
+        let retainedImage = (loadedKey == cacheKey) ? loadedImage : nil
+        let resolvedImage = syncMemImage ?? retainedImage
+        let isImmediateHit = (syncMemImage != nil) || (retainedImage != nil && didFadeIn)
 
         ZStack {
             if resolvedImage == nil || (!isImmediateHit && !didFadeIn) {
@@ -730,19 +844,31 @@ struct BiliAvatarView: View {
             Circle()
                 .strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
         }
-        .task(id: key) {
-            guard !key.isEmpty else {
+        .task(id: cacheKey) {
+            guard !cacheKey.isEmpty else {
                 if loadedImage != nil { loadedImage = nil }
+                if !loadedKey.isEmpty { loadedKey = "" }
                 if didFadeIn { didFadeIn = false }
                 return
             }
-            if BiliImageCache.shared.memoryImage(forResolvedKey: key) != nil {
+            if let mem = BiliImageCache.shared.memoryImage(forCacheKey: cacheKey) {
+                if loadedKey != cacheKey || loadedImage !== mem {
+                    loadedKey = cacheKey
+                    loadedImage = mem
+                }
+                if !didFadeIn { didFadeIn = true }
+                return
+            }
+            if loadedKey == cacheKey, loadedImage != nil {
+                if !didFadeIn { didFadeIn = true }
                 return
             }
             if loadedImage != nil { loadedImage = nil }
+            if !loadedKey.isEmpty { loadedKey = "" }
             if didFadeIn { didFadeIn = false }
-            let fetched = await BiliImageCache.shared.loadImage(forResolvedKey: key, variant: variant)
+            let fetched = await BiliImageCache.shared.loadImage(forResolvedURL: resolvedURL, variant: variant)
             guard !Task.isCancelled else { return }
+            loadedKey = cacheKey
             loadedImage = fetched
             if fetched != nil {
                 if reduceMotion {

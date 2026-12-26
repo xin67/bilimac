@@ -251,6 +251,7 @@ public final class DanmakuPortraitMaskController {
     }
 
     @ObservationIgnored public private(set) var currentMaskImage: CGImage? = nil
+    public private(set) var maskVersion: UInt64 = 0
     public private(set) var activeSource: MaskSource = .inactive
 
     public var statusDescription: String {
@@ -264,6 +265,7 @@ public final class DanmakuPortraitMaskController {
         }
     }
 
+    @ObservationIgnored private var generation: UInt64 = 0
     private var isEnabled: Bool = false
     private weak var observedPlayer: AVPlayer?
     private weak var attachedItem: AVPlayerItem?
@@ -290,6 +292,7 @@ public final class DanmakuPortraitMaskController {
         webmaskURL: String? = nil,
         webmaskFPS: Int = 10
     ) {
+        let playerChanged = (observedPlayer !== player)
         self.isEnabled = isEnabled
         self.observedPlayer = player
 
@@ -298,15 +301,30 @@ public final class DanmakuPortraitMaskController {
             return
         }
 
-        // Start downloading Bilibili .webmask if URL changed
         let normalizedURL = webmaskURL?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalizedURL != webmaskURLString {
+        let urlChanged = (normalizedURL != webmaskURLString)
+        if playerChanged || urlChanged {
+            generation &+= 1
+            let hadMask = currentMaskImage != nil
+            currentMaskImage = nil
+            if hadMask {
+                maskVersion &+= 1
+            }
+            lastSampledMediaTime = -1
+            if playerChanged {
+                detachOutput()
+            }
+        }
+
+        // Start downloading Bilibili .webmask if URL changed
+        if urlChanged {
             webmaskURLString = normalizedURL
             webmaskArchive = nil
             webmaskDownloadTask?.cancel()
             webmaskDownloadTask = nil
 
             if let urlStr = normalizedURL, !urlStr.isEmpty, let url = URL(string: urlStr) {
+                let gen = generation
                 webmaskDownloadTask = Task { [weak self] in
                     let archive: BiliWebmaskArchive? = await Task.detached(priority: .utility) {
                         var request = URLRequest(url: url)
@@ -316,7 +334,7 @@ public final class DanmakuPortraitMaskController {
                         }
                         return BiliWebmaskArchive(data: data, fps: webmaskFPS)
                     }.value
-                    guard !Task.isCancelled, let self, self.isEnabled else { return }
+                    guard !Task.isCancelled, let self, self.isEnabled, self.generation == gen else { return }
                     if let archive {
                         self.webmaskArchive = archive
                         self.activeSource = .webmask(fps: archive.fps)
@@ -332,11 +350,16 @@ public final class DanmakuPortraitMaskController {
 
     /// Resets per-video state when switching CID / episode.
     public func reset() {
+        generation &+= 1
         webmaskDownloadTask?.cancel()
         webmaskDownloadTask = nil
         webmaskURLString = nil
         webmaskArchive = nil
+        let hadMask = currentMaskImage != nil
         currentMaskImage = nil
+        if hadMask {
+            maskVersion &+= 1
+        }
         lastSampledMediaTime = -1
         if !isEnabled {
             activeSource = .inactive
@@ -346,12 +369,17 @@ public final class DanmakuPortraitMaskController {
 
     /// Stops all background tasks and releases video output.
     public func stop() {
+        generation &+= 1
         pollTask?.cancel()
         pollTask = nil
         webmaskDownloadTask?.cancel()
         webmaskDownloadTask = nil
         detachOutput()
+        let hadMask = currentMaskImage != nil
         currentMaskImage = nil
+        if hadMask {
+            maskVersion &+= 1
+        }
         activeSource = .inactive
         lastSampledMediaTime = -1
     }
@@ -400,6 +428,7 @@ public final class DanmakuPortraitMaskController {
                 return
             }
             lastSampledMediaTime = mediaTime
+            let gen = generation
             isProcessingFrame = true
             defer { isProcessingFrame = false }
 
@@ -408,9 +437,13 @@ public final class DanmakuPortraitMaskController {
                 return Self.renderSVGMask(from: svgData)
             }.value
 
-            guard !Task.isCancelled, isEnabled else { return }
+            guard !Task.isCancelled, isEnabled, self.generation == gen else { return }
             if let rendered {
+                let wasNil = currentMaskImage == nil
                 currentMaskImage = rendered
+                if wasNil || observedPlayer?.timeControlStatus == .paused {
+                    maskVersion &+= 1
+                }
                 activeSource = .webmask(fps: archive.fps)
                 return
             }
@@ -451,6 +484,7 @@ public final class DanmakuPortraitMaskController {
         guard let pixelBuffer else { return }
 
         lastSampledMediaTime = itemSeconds
+        let gen = generation
         isProcessingFrame = true
         defer { isProcessingFrame = false }
 
@@ -459,9 +493,13 @@ public final class DanmakuPortraitMaskController {
             Self.generateVisionInvertedAlphaMask(from: boxed.buffer)
         }.value
 
-        guard !Task.isCancelled, isEnabled else { return }
+        guard !Task.isCancelled, isEnabled, self.generation == gen else { return }
         if let rendered {
+            let wasNil = currentMaskImage == nil
             currentMaskImage = rendered
+            if wasNil || isPaused {
+                maskVersion &+= 1
+            }
             activeSource = .appleVision
         }
     }

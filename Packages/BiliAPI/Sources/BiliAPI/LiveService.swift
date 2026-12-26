@@ -1216,7 +1216,7 @@ public struct LiveService: Sendable {
 
     public func reportRoomEntry(roomId: Int64) async throws {
         guard roomId > 0 else { return }
-        guard let creds = try await client.router.credentials(for: .heartbeat),
+        guard let creds = try await client.router.resolvedCredentials(for: .heartbeat),
               creds.isLoggedIn,
               !creds.csrf.isEmpty else {
             return

@@ -130,12 +130,12 @@ public struct DynamicOrigItem: Sendable, Equatable, Hashable {
         self.emotes = emotes
         self.video = video
         self.images = images.map(BiliURLNormalizer.normalizeImageURL)
-        self.livePhotoURLs = Dictionary(uniqueKeysWithValues: livePhotoURLs.compactMap { key, val in
+        self.livePhotoURLs = Dictionary(livePhotoURLs.compactMap { key, val -> (String, String)? in
             let normKey = BiliURLNormalizer.normalizeImageURL(key)
             let normVal = BiliURLNormalizer.normalizeImageURL(val)
             guard !normKey.isEmpty, !normVal.isEmpty else { return nil }
             return (normKey, normVal)
-        })
+        }, uniquingKeysWith: { _, latest in latest })
     }
 }
 
@@ -259,12 +259,12 @@ public struct DynamicFeedItem: Sendable, Equatable, Hashable, Identifiable {
         self.video = video
         self.liveRoom = liveRoom
         self.images = images.map(BiliURLNormalizer.normalizeImageURL)
-        self.livePhotoURLs = Dictionary(uniqueKeysWithValues: livePhotoURLs.compactMap { key, val in
+        self.livePhotoURLs = Dictionary(livePhotoURLs.compactMap { key, val -> (String, String)? in
             let normKey = BiliURLNormalizer.normalizeImageURL(key)
             let normVal = BiliURLNormalizer.normalizeImageURL(val)
             guard !normKey.isEmpty, !normVal.isEmpty else { return nil }
             return (normKey, normVal)
-        })
+        }, uniquingKeysWith: { _, latest in latest })
         self.commentIdStr = commentIdStr
         self.commentType = commentType > 0 ? commentType : 17
         self.forwardCount = max(0, forwardCount)

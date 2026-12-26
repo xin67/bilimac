@@ -89,14 +89,14 @@ public actor EncryptedFileCredentialStore: CredentialStoreProtocol {
     }
 
     public func save(_ credentials: BiliCredentials, for role: AccountRole) async throws {
-        var store = (try? loadStoreIfNeeded()) ?? [:]
+        var store = try loadStoreIfNeeded()
         store[role.rawValue] = credentials
         try persistStore(store)
         cache = store
     }
 
     public func delete(for role: AccountRole) async throws {
-        var store = (try? loadStoreIfNeeded()) ?? [:]
+        var store = try loadStoreIfNeeded()
         store.removeValue(forKey: role.rawValue)
         try persistStore(store)
         cache = store
@@ -118,14 +118,14 @@ public actor EncryptedFileCredentialStore: CredentialStoreProtocol {
 
     public func saveAccountToPool(_ credentials: BiliCredentials) async throws {
         guard credentials.isLoggedIn else { return }
-        var store = (try? loadStoreIfNeeded()) ?? [:]
+        var store = try loadStoreIfNeeded()
         store["\(Self.poolKeyPrefix)\(credentials.mid)"] = credentials
         try persistStore(store)
         cache = store
     }
 
     public func deleteAccountFromPool(mid: Int64) async throws {
-        var store = (try? loadStoreIfNeeded()) ?? [:]
+        var store = try loadStoreIfNeeded()
         store.removeValue(forKey: "\(Self.poolKeyPrefix)\(mid)")
         try persistStore(store)
         cache = store
@@ -144,21 +144,41 @@ public actor EncryptedFileCredentialStore: CredentialStoreProtocol {
             cache = [:]
             return [:]
         }
-        do {
-            let key = deriveSymmetricKey()
-            let sealedBox = try AES.GCM.SealedBox(combined: ciphertext)
-            let plaintext = try AES.GCM.open(sealedBox, using: key)
-            let decoded = try decoder.decode([String: BiliCredentials].self, from: plaintext)
-            cache = decoded
-            return decoded
-        } catch {
-            // Corrupted or hardware-mismatched file: reset cleanly instead of blocking launch
-            cache = [:]
-            return [:]
+        // 1. 优先用本地 0600 随机主密钥文件解密（免 Keychain 授权弹窗）
+        if let masterKey = try? loadOrCreateMasterKey(createIfMissing: false) {
+            if let decoded = try? decryptStore(ciphertext, using: masterKey) {
+                cache = decoded
+                return decoded
+            }
         }
+        // 2. 兼容老版本 v1 加密文件：一次性解密并无缝迁移到本地 0600 随机主密钥
+        if let legacyKey = deriveLegacySymmetricKey(),
+           let legacyDecoded = try? decryptStore(ciphertext, using: legacyKey) {
+            cache = legacyDecoded
+            if let masterKey = try? loadOrCreateMasterKey(createIfMissing: true) {
+                try? persistStore(legacyDecoded, using: masterKey)
+            }
+            return legacyDecoded
+        }
+        // 3. 文件损坏或无法解密：备份损坏文件并抛出错误，严禁静默清空并覆盖整库
+        backupCorruptedFile()
+        throw BiliAPIError.decodingFailed("Credentials store is corrupted; backed up original file instead of overwriting.")
     }
 
-    private func persistStore(_ store: [String: BiliCredentials]) throws {
+    private func decryptStore(_ ciphertext: Data, using key: SymmetricKey) throws -> [String: BiliCredentials] {
+        let sealedBox = try AES.GCM.SealedBox(combined: ciphertext)
+        let plaintext = try AES.GCM.open(sealedBox, using: key)
+        return try decoder.decode([String: BiliCredentials].self, from: plaintext)
+    }
+
+    private func backupCorruptedFile() {
+        let ts = Int(Date().timeIntervalSince1970)
+        let backupURL = fileURL.deletingLastPathComponent()
+            .appendingPathComponent("credentials.enc.corrupted.\(ts)", isDirectory: false)
+        try? FileManager.default.moveItem(at: fileURL, to: backupURL)
+    }
+
+    private func persistStore(_ store: [String: BiliCredentials], using explicitKey: SymmetricKey? = nil) throws {
         let dir = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -169,7 +189,12 @@ public actor EncryptedFileCredentialStore: CredentialStoreProtocol {
             throw BiliAPIError.decodingFailed(error.localizedDescription)
         }
 
-        let key = deriveSymmetricKey()
+        let key: SymmetricKey
+        if let explicitKey {
+            key = explicitKey
+        } else {
+            key = try loadOrCreateMasterKey(createIfMissing: true)
+        }
         let sealedBox = try AES.GCM.seal(plaintext, using: key)
         guard let combined = sealedBox.combined else {
             throw BiliAPIError.decodingFailed("Failed to serialize encrypted credentials")
@@ -182,8 +207,64 @@ public actor EncryptedFileCredentialStore: CredentialStoreProtocol {
         )
     }
 
-    private func deriveSymmetricKey() -> SymmetricKey {
-        let machineUUID = EncryptedFileCredentialStore.hardwareUUID() ?? "bilimac-local-fallback-uuid"
+    /// 随机 256-bit 主密钥存于同目录 0600 权限本地密钥文件，彻底避免 ad-hoc 签名触发 macOS Keychain 弹窗。
+    private func loadOrCreateMasterKey(createIfMissing: Bool) throws -> SymmetricKey {
+        let dir = fileURL.deletingLastPathComponent()
+        return try Self.loadOrCreateLocalMasterKey(in: dir, createIfMissing: createIfMissing)
+    }
+
+    private static func loadOrCreateLocalMasterKey(in directory: URL, createIfMissing: Bool) throws -> SymmetricKey {
+        let keyURL = directory.appendingPathComponent(".master.key", isDirectory: false)
+        if let existing = try? Data(contentsOf: keyURL), existing.count == 32 {
+            return SymmetricKey(data: existing)
+        }
+        guard createIfMissing else {
+            throw BiliAPIError.decodingFailed("Local master key not found")
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let newKey = SymmetricKey(size: .bits256)
+        let keyData = newKey.withUnsafeBytes { Data($0) }
+        try keyData.write(to: keyURL, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
+        return newKey
+    }
+
+    /// 使用本地 0600 随机主密钥加密存储独立敏感配置（如 WebDAV 密码），不调用系统 Keychain。
+    public static func saveLocalSecret(_ value: String, named fileName: String) {
+        let dir = defaultDirectoryURL()
+        let targetURL = dir.appendingPathComponent(fileName, isDirectory: false)
+        if value.isEmpty {
+            try? FileManager.default.removeItem(at: targetURL)
+            return
+        }
+        guard let key = try? loadOrCreateLocalMasterKey(in: dir, createIfMissing: true),
+              let sealed = try? AES.GCM.seal(Data(value.utf8), using: key),
+              let combined = sealed.combined else {
+            return
+        }
+        try? combined.write(to: targetURL, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+    }
+
+    /// 读取本地加密存储的独立敏感配置。
+    public static func loadLocalSecret(named fileName: String) -> String? {
+        let dir = defaultDirectoryURL()
+        let targetURL = dir.appendingPathComponent(fileName, isDirectory: false)
+        guard let key = try? loadOrCreateLocalMasterKey(in: dir, createIfMissing: false),
+              let combined = try? Data(contentsOf: targetURL),
+              !combined.isEmpty,
+              let box = try? AES.GCM.SealedBox(combined: combined),
+              let plaintext = try? AES.GCM.open(box, using: key) else {
+            return nil
+        }
+        return String(data: plaintext, encoding: .utf8)
+    }
+
+    /// 仅用于读取历史 v1 加密文件并执行一次性迁移，不再用于新凭证加密。
+    private func deriveLegacySymmetricKey() -> SymmetricKey? {
+        guard let machineUUID = EncryptedFileCredentialStore.hardwareUUID(), !machineUUID.isEmpty else {
+            return nil
+        }
         let material = "\(machineUUID)::\(service)::BiliMac.AES256GCM.v1"
         let digest = SHA256.hash(data: Data(material.utf8))
         return SymmetricKey(data: digest)
@@ -326,5 +407,83 @@ public actor KeychainCredentialStore: CredentialStoreProtocol {
 
         let storedAccounts = Set(items.compactMap { $0[kSecAttrAccount as String] as? String })
         return AccountRole.allCases.filter { storedAccounts.contains($0.rawValue) }
+    }
+
+    private static let poolKeyPrefix = "pool_"
+
+    public func loadAccountPool() async throws -> [Int64: BiliCredentials] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            return [:]
+        }
+        guard status == errSecSuccess else {
+            throw BiliAPIError.keychainError(status)
+        }
+        guard let items = result as? [[String: Any]] else {
+            return [:]
+        }
+        var pool: [Int64: BiliCredentials] = [:]
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String,
+                  account.hasPrefix(Self.poolKeyPrefix),
+                  let data = item[kSecValueData as String] as? Data,
+                  let creds = try? decoder.decode(BiliCredentials.self, from: data),
+                  creds.isLoggedIn else {
+                continue
+            }
+            pool[creds.mid] = creds
+        }
+        return pool
+    }
+
+    public func saveAccountToPool(_ credentials: BiliCredentials) async throws {
+        guard credentials.isLoggedIn else { return }
+        let data: Data
+        do {
+            data = try encoder.encode(credentials)
+        } catch {
+            throw BiliAPIError.decodingFailed(error.localizedDescription)
+        }
+        let accountKey = "\(Self.poolKeyPrefix)\(credentials.mid)"
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: accountKey,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return
+        }
+        if updateStatus == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            guard addStatus == errSecSuccess else {
+                throw BiliAPIError.keychainError(addStatus)
+            }
+            return
+        }
+        throw BiliAPIError.keychainError(updateStatus)
+    }
+
+    public func deleteAccountFromPool(mid: Int64) async throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "\(Self.poolKeyPrefix)\(mid)",
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw BiliAPIError.keychainError(status)
+        }
     }
 }

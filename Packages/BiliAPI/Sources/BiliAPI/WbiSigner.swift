@@ -76,8 +76,14 @@ public actor WbiSigner {
     private var cachedDate: Date?
     private let calendar: Calendar
 
-    public init(calendar: Calendar = .current) {
-        self.calendar = calendar
+    public init(calendar: Calendar? = nil) {
+        if let calendar {
+            self.calendar = calendar
+        } else {
+            var beijingCalendar = Calendar(identifier: .gregorian)
+            beijingCalendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+            self.calendar = beijingCalendar
+        }
     }
 
     public static func extractKey(from urlString: String) -> String {

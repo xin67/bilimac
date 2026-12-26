@@ -50,7 +50,7 @@ public struct LiveTraceService: Sendable {
         guard roomId > 0 else {
             throw BiliAPIError.apiError(code: -400, message: "无效的直播间号")
         }
-        guard let creds = try await client.router.credentials(for: .heartbeat),
+        guard let creds = try await client.router.resolvedCredentials(for: .heartbeat),
               creds.isLoggedIn, !creds.csrf.isEmpty else {
             throw BiliAPIError.unauthenticated
         }

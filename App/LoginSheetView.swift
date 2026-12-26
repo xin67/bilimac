@@ -158,15 +158,15 @@ final class AuthSessionViewModel {
         loginErrorMessage = nil
         defer { isSubmittingLogin = false }
         do {
-            let role = loginTargetRole ?? .main
+            let targetRole = loginTargetRole
             let creds = try await authService.loginByAppSms(
                 captchaKey: captchaKey,
                 tel: tel,
                 code: code,
                 cid: cid,
-                role: role
+                targetRole: targetRole
             )
-            return await finishNativeAppLogin(creds: creds, targetRole: loginTargetRole)
+            return await finishNativeAppLogin(creds: creds, targetRole: targetRole)
         } catch {
             loginErrorMessage = "短信登录失败：\(error.localizedDescription)"
             return false
@@ -179,13 +179,13 @@ final class AuthSessionViewModel {
         loginErrorMessage = nil
         defer { isSubmittingLogin = false }
         do {
-            let role = loginTargetRole ?? .main
+            let targetRole = loginTargetRole
             let creds = try await authService.loginByAppPassword(
                 username: username,
                 password: password,
-                role: role
+                targetRole: targetRole
             )
-            return await finishNativeAppLogin(creds: creds, targetRole: loginTargetRole)
+            return await finishNativeAppLogin(creds: creds, targetRole: targetRole)
         } catch {
             loginErrorMessage = "密码登录失败：\(error.localizedDescription)"
             return false
@@ -395,6 +395,9 @@ struct LoginSheetView: View {
         }
         .onDisappear {
             viewModel.stopQRPolling()
+            nativePassword = ""
+            smsCode = ""
+            cookieInputText = ""
         }
     }
 
@@ -587,12 +590,14 @@ struct LoginSheetView: View {
                 Spacer()
                 Button {
                     Task {
-                        _ = await viewModel.loginWithNativeSms(
+                        if await viewModel.loginWithNativeSms(
                             captchaKey: smsCaptchaKey,
                             cid: smsCid,
                             tel: smsTel,
                             code: smsCode
-                        )
+                        ) {
+                            smsCode = ""
+                        }
                     }
                 } label: {
                     if viewModel.isSubmittingLogin {
@@ -633,10 +638,12 @@ struct LoginSheetView: View {
                 Spacer()
                 Button {
                     Task {
-                        _ = await viewModel.loginWithNativePassword(
+                        if await viewModel.loginWithNativePassword(
                             username: nativeUsername,
                             password: nativePassword
-                        )
+                        ) {
+                            nativePassword = ""
+                        }
                     }
                 } label: {
                     if viewModel.isSubmittingLogin {
@@ -709,7 +716,9 @@ struct LoginSheetView: View {
                 Spacer()
                 Button {
                     Task {
-                        _ = await viewModel.loginWithCookieString(cookieInputText)
+                        if await viewModel.loginWithCookieString(cookieInputText) {
+                            cookieInputText = ""
+                        }
                     }
                 } label: {
                     if viewModel.isSubmittingLogin {

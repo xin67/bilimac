@@ -75,6 +75,8 @@ struct VideoCardView: View, Equatable {
             && lhs.rankNumber == rhs.rankNumber
             && (lhs.coverAnchorBox === rhs.coverAnchorBox)
     }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
     @State private var isShowingBlockConfirm = false
 
     let item: VideoCardItem
@@ -89,11 +91,13 @@ struct VideoCardView: View, Equatable {
             coverSection
             metaSection
         }
-        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
-        .overlay {
-            BiliCardHoverOverlay(cornerRadius: BiliRadius.card)
-        }
+        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: isHovered)
         .contentShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
+        .onHover { hovering in
+            if isHovered != hovering {
+                isHovered = hovering
+            }
+        }
         .contextMenu {
             cardMenuItems
         }
@@ -123,6 +127,22 @@ struct VideoCardView: View, Equatable {
                 BiliCachedImage(urlString: item.pic, contentMode: .fill) {
                     coverPlaceholder(symbol: "play.rectangle")
                 }
+                .scaleEffect(isHovered && !reduceMotion ? 1.035 : 1.0)
+                .animation(.easeOut(duration: 0.22), value: isHovered)
+            }
+            .overlay {
+                // 鼠标悬停时的柔和液态玻璃高光扫过层
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isHovered ? 0.20 : 0.0),
+                        Color.white.opacity(isHovered ? 0.06 : 0.0),
+                        Color.clear,
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .animation(.easeOut(duration: 0.20), value: isHovered)
+                .allowsHitTesting(false)
             }
             .overlay(alignment: .topLeading) {
                 if let rank = rankNumber, rank > 0 {
@@ -143,6 +163,21 @@ struct VideoCardView: View, Equatable {
                     style: .continuous
                 )
             )
+            .overlay {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: BiliRadius.card,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: BiliRadius.card,
+                    style: .continuous
+                )
+                .strokeBorder(
+                    Color.white.opacity(isHovered ? 0.24 : 0.0),
+                    lineWidth: 0.8
+                )
+                .animation(.easeOut(duration: 0.20), value: isHovered)
+                .allowsHitTesting(false)
+            }
             .background {
                 if let coverAnchorBox {
                     HeroCoverFrameAnchorView(box: coverAnchorBox)

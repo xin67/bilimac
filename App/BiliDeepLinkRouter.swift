@@ -53,6 +53,13 @@ enum BiliURLRouter {
                 }
             }
             if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                if scheme == "http",
+                   var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                    comps.scheme = "https"
+                    if let upgraded = comps.url {
+                        return .web(upgraded)
+                    }
+                }
                 return .web(url)
             }
         }

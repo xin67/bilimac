@@ -85,7 +85,9 @@ public struct DanmakuService: Sendable {
     public static let segmentDurationSeconds: Double = 360
 
     public static func segmentIndex(for seconds: Double) -> Int64 {
-        max(1, Int64(floor(max(0, seconds) / segmentDurationSeconds)) + 1)
+        guard seconds.isFinite else { return 1 }
+        let clamped = min(max(0, seconds), 86_400_000.0)
+        return max(1, Int64(floor(clamped / segmentDurationSeconds)) + 1)
     }
 
     public let client: BiliClient

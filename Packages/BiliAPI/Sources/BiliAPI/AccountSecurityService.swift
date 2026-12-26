@@ -658,6 +658,27 @@ public extension AuthService {
         recaptchaToken: String? = nil,
         role: AccountRole = .main
     ) async throws -> BiliCredentials {
+        try await loginByAppPassword(
+            username: username,
+            password: password,
+            geeChallenge: geeChallenge,
+            geeSeccode: geeSeccode,
+            geeValidate: geeValidate,
+            recaptchaToken: recaptchaToken,
+            targetRole: role
+        )
+    }
+
+    /// 原生 App 密码登录；当 `targetRole == nil` 时仅存入账号池，不覆盖任何现有角色绑定。
+    func loginByAppPassword(
+        username: String,
+        password: String,
+        geeChallenge: String? = nil,
+        geeSeccode: String? = nil,
+        geeValidate: String? = nil,
+        recaptchaToken: String? = nil,
+        targetRole: AccountRole?
+    ) async throws -> BiliCredentials {
         let webKey = try await fetchWebPublicKey()
         let encryptedPassword = try BiliRSAEncryptor.encryptPKCS1Base64(
             plaintext: webKey.hash + password,
@@ -758,7 +779,14 @@ public extension AuthService {
             refreshToken: payload.tokenInfo?.refreshToken,
             cookies: cookies
         )
-        try await client.router.saveCredentials(creds, for: role)
+        guard creds.mid > 0, creds.isLoggedIn else {
+            throw BiliAPIError.apiError(code: -101, message: "登录凭证不完整或未返回有效会话，请重试或切换至网页登录")
+        }
+        if let targetRole {
+            try await client.router.saveCredentials(creds, for: targetRole)
+        } else {
+            try await client.router.saveAccountToPool(creds)
+        }
         return creds
     }
 }

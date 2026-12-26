@@ -40,7 +40,12 @@ public struct BiliEnvelope<T: Decodable & Sendable>: Decodable, Sendable {
             self.message = ""
         }
         self.ttl = try container.decodeIfPresent(Int.self, forKey: .ttl)
-        self.data = try container.decodeIfPresent(T.self, forKey: .data)
+        if self.code == 0 {
+            self.data = try container.decodeIfPresent(T.self, forKey: .data)
+        } else {
+            // 非 0 业务错误码（如 -101 未登录、-352 风控）下 data 结构常与成功模型不同，禁止先解码失败掩盖真实错误码
+            self.data = try? container.decodeIfPresent(T.self, forKey: .data)
+        }
     }
 }
 
@@ -54,6 +59,7 @@ public actor BiliClient {
     private var appliedEnableHTTP2: Bool = true
     private let decoder: JSONDecoder
     private var fingerprintTask: Task<Void, Never>?
+    private var wbiRefreshTask: Task<String, Error>?
 
     public init(
         credentialStore: any CredentialStoreProtocol = EncryptedFileCredentialStore(),
@@ -166,7 +172,7 @@ public actor BiliClient {
             if let cached = await wbiSigner.currentMixinKey() {
                 wbiMixinKey = cached
             } else {
-                wbiMixinKey = try await refreshWbiMixinKey()
+                wbiMixinKey = try await refreshWbiMixinKeyCoalesced(force: false)
             }
         }
 
@@ -303,7 +309,7 @@ public actor BiliClient {
         if signing == .wbi && envelope.code == -352 {
             await ensureAnonymousFingerprintCoalesced()
             _ = try? await router.activateBuvidIfNeeded(for: role, using: self)
-            _ = try? await refreshWbiMixinKey()
+            _ = try? await refreshWbiMixinKeyCoalesced(force: true)
             envelope = try await sendEnvelope(
                 url: url,
                 method: method,
@@ -325,7 +331,26 @@ public actor BiliClient {
         return payload
     }
 
-    private func refreshWbiMixinKey() async throws -> String {
+    private func refreshWbiMixinKeyCoalesced(force: Bool) async throws -> String {
+        if !force, let cached = await wbiSigner.currentMixinKey() {
+            return cached
+        }
+        if force {
+            await wbiSigner.invalidate()
+        }
+        if let running = wbiRefreshTask {
+            return try await running.value
+        }
+        let task = Task<String, Error> { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.fetchWbiMixinKey()
+        }
+        wbiRefreshTask = task
+        defer { wbiRefreshTask = nil }
+        return try await task.value
+    }
+
+    private func fetchWbiMixinKey() async throws -> String {
         guard let navURL = URL(string: "\(BiliHost.api)/x/web-interface/nav") else {
             throw BiliAPIError.invalidURL
         }

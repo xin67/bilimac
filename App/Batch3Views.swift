@@ -246,16 +246,24 @@ struct RichDynamicComposerSheetView: View {
     }
 
     private func pickAndUploadImages() {
+        guard !isUploadingPic else { return }
+        let remaining = max(0, 9 - uploadedPics.count)
+        guard remaining > 0 else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.jpeg, .png, .webP, .gif]
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
-        let urls = Array(panel.urls.prefix(9 - uploadedPics.count))
+        let urls = Array(panel.urls.prefix(remaining))
+        guard !urls.isEmpty else { return }
+        isUploadingPic = true
         Task {
-            isUploadingPic = true
             defer { isUploadingPic = false }
             for fileURL in urls {
-                if let data = try? Data(contentsOf: fileURL) {
+                guard uploadedPics.count < 9 else { break }
+                let data = await Task.detached(priority: .userInitiated) {
+                    try? Data(contentsOf: fileURL)
+                }.value
+                if let data {
                     do {
                         let uploaded = try await service.uploadBfsImage(data: data, filename: fileURL.lastPathComponent)
                         uploadedPics.append(uploaded)

@@ -122,6 +122,10 @@ public final class AVPlayerEngine: PlaybackEngine {
     public func play() {
         guard let item = player.currentItem else { return }
         desiredPlaying = true
+        if state == .ended {
+            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            currentTime = 0
+        }
         if item.status == .readyToPlay && pendingStartTime <= 0 {
             player.play()
             player.rate = rate

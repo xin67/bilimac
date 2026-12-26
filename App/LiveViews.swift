@@ -2924,16 +2924,23 @@ struct LiveRoomDetailView: View {
     // MARK: - Right Liquid Glass Live Chat & Rank Inspector (PiliPlus Compact Pill Bubbles)
 
     private var liveChatInspector: some View {
-        Group {
-            switch activeInspectorTab {
-            case .chat:
-                chatTabContent
-            case .superChat:
-                superChatTabContent
-            case .rank:
-                rankTabContent
-            }
+        ZStack {
+            chatTabContent
+                .opacity(activeInspectorTab == .chat ? 1 : 0)
+                .allowsHitTesting(activeInspectorTab == .chat)
+                .accessibilityHidden(activeInspectorTab != .chat)
+
+            superChatTabContent
+                .opacity(activeInspectorTab == .superChat ? 1 : 0)
+                .allowsHitTesting(activeInspectorTab == .superChat)
+                .accessibilityHidden(activeInspectorTab != .superChat)
+
+            rankTabContent
+                .opacity(activeInspectorTab == .rank ? 1 : 0)
+                .allowsHitTesting(activeInspectorTab == .rank)
+                .accessibilityHidden(activeInspectorTab != .rank)
         }
+        .transaction { $0.animation = nil }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .biliSafeAreaBar(edge: .top, spacing: 0) {
             HStack(spacing: 8) {
@@ -3000,14 +3007,26 @@ struct LiveRoomDetailView: View {
                 }
                 .scrollIndicators(.hidden)
                 .biliScrollEdgeEffect(.soft, for: .all)
-                .onScrollGeometryChange(for: Bool.self) { geo in
+                .onScrollGeometryChange(for: LiveChatScrollGeometry.self) { geo in
                     let maxOffset = max(0, geo.contentSize.height - geo.containerSize.height)
-                    guard maxOffset > 24 else { return true }
-                    return geo.contentOffset.y >= maxOffset - 36
-                } action: { _, isNearBottom in
-                    let shouldPause = !isNearBottom
-                    if viewModel.isAutoScrollPaused != shouldPause {
-                        viewModel.isAutoScrollPaused = shouldPause
+                    return LiveChatScrollGeometry(
+                        offsetY: geo.contentOffset.y,
+                        maxOffset: maxOffset,
+                        contentHeight: geo.contentSize.height
+                    )
+                } action: { oldGeo, newGeo in
+                    let isNearBottom = newGeo.maxOffset <= 24 || newGeo.offsetY >= newGeo.maxOffset - 36
+                    if isNearBottom {
+                        if viewModel.isAutoScrollPaused {
+                            viewModel.isAutoScrollPaused = false
+                        }
+                    } else {
+                        // 仅当用户主动上滚或内容未增长时暂停自动滚底，避免长消息/批量追加触发竞态误锁
+                        let userScrolledUp = newGeo.offsetY < oldGeo.offsetY - 1.0
+                        let contentGrew = newGeo.contentHeight > oldGeo.contentHeight + 1.0
+                        if (userScrolledUp || !contentGrew) && !viewModel.isAutoScrollPaused {
+                            viewModel.isAutoScrollPaused = true
+                        }
                     }
                 }
                 .onChange(of: viewModel.liveMessages.last?.id) { _, lastID in
@@ -3512,4 +3531,10 @@ struct LiveRoomDetailView: View {
         .padding(12)
         .frame(width: 300)
     }
+}
+
+private struct LiveChatScrollGeometry: Equatable {
+    let offsetY: CGFloat
+    let maxOffset: CGFloat
+    let contentHeight: CGFloat
 }

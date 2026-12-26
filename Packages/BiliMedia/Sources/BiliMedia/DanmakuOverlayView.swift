@@ -170,6 +170,7 @@ private final class DanmakuSpriteCache {
 
     private init() {
         cache.countLimit = 240
+        cache.totalCostLimit = 32 * 1024 * 1024 // 32 MB 字节上限，防止超长/大字号弹幕膨胀内存
     }
 
     func sprite(
@@ -274,7 +275,8 @@ private final class DanmakuSpriteCache {
             logicalSize: CGSize(width: logicalWidth, height: logicalHeight),
             scale: clampedScale
         )
-        cache.setObject(entry, forKey: key)
+        let byteCost = max(1, cgImage.bytesPerRow * cgImage.height)
+        cache.setObject(entry, forKey: key, cost: byteCost)
         return entry
     }
 }
@@ -305,8 +307,10 @@ public struct DanmakuOverlayView: View {
     }
 
     public var body: some View {
+        let _ = maskController?.maskVersion
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isPlaying || !config.isEnabled)) { timeline in
             Canvas { context, size in
+                let _ = maskController?.maskVersion
                 guard config.isEnabled, size.width > 0, size.height > 0 else { return }
 
                 let snapshot = controller.step(

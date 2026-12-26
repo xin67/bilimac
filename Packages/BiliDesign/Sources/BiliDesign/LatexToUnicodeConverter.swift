@@ -55,7 +55,6 @@ public enum LatexToUnicodeConverter {
         var result = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // \frac{a}{b} -> (a)/(b)
-        result = replacePattern(#"\\frac\{([^{}]+)\}\{([^{}]+)\}"#, in: result) { _ in result }
         if let fracRegex = try? NSRegularExpression(pattern: #"\\frac\{([^{}]+)\}\{([^{}]+)\}"#) {
             while true {
                 let ns = result as NSString

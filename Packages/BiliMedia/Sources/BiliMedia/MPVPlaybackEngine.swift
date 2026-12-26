@@ -445,8 +445,12 @@ public final class MPVPlaybackEngine: PlaybackEngine {
     }
 
     public func play() {
-        guard mpvHandle != nil else { return }
+        guard let handle = mpvHandle else { return }
         desiredPlaying = true
+        if state == .ended {
+            _ = library?.runCommand(handle, ["seek", "0", "absolute"])
+            currentTime = 0
+        }
         setProperty("pause", value: "no")
         if hasLoadedCurrentFile {
             state = .playing
@@ -565,7 +569,7 @@ public final class MPVPlaybackEngine: PlaybackEngine {
                     }
                     let errCode = event.endFileError ?? event.error
                     state = .failed("libmpv 播放失败：\(library.errorDescription(for: errCode))")
-                } else {
+                } else if event.endFileReason == MPVEventHeader.endFileReasonEOF {
                     state = .ended
                 }
             case MPVEventHeader.shutdown:

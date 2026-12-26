@@ -60,6 +60,7 @@ enum BiliCacheManager {
         let searchCount = UserDefaults.standard.stringArray(forKey: searchHistoryKey)?.count ?? 0
 
         let imageCacheDir = BiliImageCache.shared.diskCacheURL
+        let imageCacheDirName = imageCacheDir.lastPathComponent
         let downloadsDir = offlineDownloadsDirectory()
         let tempDir = appTempDirectory()
 
@@ -70,7 +71,7 @@ enum BiliCacheManager {
             Self.directoryStats(at: downloadsDir)
         }.value
         async let tempSize = Task.detached(priority: .utility) {
-            Self.directoryStats(at: tempDir)
+            Self.directoryStats(at: tempDir, excluding: [imageCacheDirName])
         }.value
 
         let img = await imageDiskSize
@@ -123,8 +124,9 @@ enum BiliCacheManager {
             UserDefaults.standard.removeObject(forKey: searchHistoryKey)
         case .tempFiles:
             let dir = appTempDirectory()
+            let excluded = Set([BiliImageCache.shared.diskCacheURL.lastPathComponent])
             await Task.detached(priority: .utility) {
-                Self.clearDirectoryContents(at: dir)
+                Self.clearDirectoryContents(at: dir, excluding: excluded)
             }.value
         }
     }
@@ -166,9 +168,7 @@ enum BiliCacheManager {
     }
 
     private static func offlineDownloadsDirectory() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("BiliMac/Downloads", isDirectory: true)
+        DownloadManager.shared.baseDirectory
     }
 
     private static func appTempDirectory() -> URL {
@@ -177,12 +177,12 @@ enum BiliCacheManager {
         return caches.appendingPathComponent("com.bilimac.app", isDirectory: true)
     }
 
-    nonisolated private static func directoryStats(at url: URL) -> (bytes: Int64, count: Int) {
+    nonisolated private static func directoryStats(at url: URL, excluding: Set<String> = []) -> (bytes: Int64, count: Int) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else { return (0, 0) }
         guard let enumerator = fm.enumerator(
             at: url,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
             return (0, 0)
@@ -190,6 +190,10 @@ enum BiliCacheManager {
         var totalBytes: Int64 = 0
         var fileCount = 0
         for case let fileURL as URL in enumerator {
+            if excluding.contains(fileURL.lastPathComponent) {
+                enumerator.skipDescendants()
+                continue
+            }
             guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   values.isRegularFile == true else {
                 continue
@@ -200,13 +204,13 @@ enum BiliCacheManager {
         return (totalBytes, fileCount)
     }
 
-    nonisolated private static func clearDirectoryContents(at url: URL) {
+    nonisolated private static func clearDirectoryContents(at url: URL, excluding: Set<String> = []) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path),
               let contents = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else {
             return
         }
-        for item in contents {
+        for item in contents where !excluding.contains(item.lastPathComponent) {
             try? fm.removeItem(at: item)
         }
     }

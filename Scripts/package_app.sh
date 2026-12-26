@@ -72,13 +72,12 @@ cat > "$XCASSETS_DIR/Contents.json" <<'JSON'
 }
 JSON
 
-echo "==> [3/5] Compiling BiliMacApp (Release, macOS 26+, size-optimized)..."
+echo "==> [3/5] Compiling BiliMacApp (Release -O, macOS 26+, dead_strip + strip)..."
 swift build -c release \
   --disable-sandbox \
   --cache-path /tmp/spm-cache \
   --config-path /tmp/spm-cfg \
   --security-path /tmp/spm-sec \
-  -Xswiftc -Osize \
   -Xlinker -dead_strip
 
 RELEASE_BIN="$ROOT_DIR/.build/release/$EXECUTABLE_NAME"

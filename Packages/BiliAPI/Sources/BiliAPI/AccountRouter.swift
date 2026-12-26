@@ -22,39 +22,67 @@ public actor AccountRouter {
         "/history/report",
     ]
     private static let appHost = "app.bilibili.com"
+    private static let trustedHostSuffixes: [String] = [
+        "bilibili.com",
+        "bilivideo.com",
+        "bilivideo.cn",
+        "hdslb.com",
+        "b23.tv",
+        "biliapi.net",
+        "biliapi.com",
+    ]
 
     private let credentialStore: any CredentialStoreProtocol
     private var memoryCache: [AccountRole: BiliCredentials] = [:]
+    private var sessionGenerations: [AccountRole: UInt64] = [:]
     private var activatedSessionKeys: Set<String> = []
 
     public init(credentialStore: any CredentialStoreProtocol) {
         self.credentialStore = credentialStore
     }
 
+    public static func isTrustedBiliHost(_ host: String) -> Bool {
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return false }
+        return trustedHostSuffixes.contains { suffix in
+            normalized == suffix || normalized.hasSuffix(".\(suffix)")
+        }
+    }
+
     public func credentials(for role: AccountRole) async throws -> BiliCredentials? {
         if let cached = memoryCache[role] {
             return cached
         }
+        let genBefore = sessionGenerations[role, default: 0]
         let loaded = try await credentialStore.load(for: role)
-        if let loaded {
-            memoryCache[role] = loaded
+        if sessionGenerations[role, default: 0] == genBefore {
+            if let loaded {
+                memoryCache[role] = loaded
+            }
+            return loaded
         }
-        return loaded
+        return memoryCache[role]
+    }
+
+    public func resolvedCredentials(for role: AccountRole) async throws -> BiliCredentials? {
+        try await resolvedAccountCredentials(for: role, allowMainFallback: true)
     }
 
     public func saveCredentials(_ credentials: BiliCredentials, for role: AccountRole) async throws {
+        try await credentialStore.save(credentials, for: role)
+        sessionGenerations[role, default: 0] &+= 1
         memoryCache[role] = credentials
         clearBuvidActivation(for: role)
-        try await credentialStore.save(credentials, for: role)
         if role != .anonymous && credentials.isLoggedIn {
             try await credentialStore.saveAccountToPool(credentials)
         }
     }
 
     public func deleteCredentials(for role: AccountRole) async throws {
+        try await credentialStore.delete(for: role)
+        sessionGenerations[role, default: 0] &+= 1
         memoryCache.removeValue(forKey: role)
         clearBuvidActivation(for: role)
-        try await credentialStore.delete(for: role)
     }
 
     // MARK: - 多账号池与角色分流（对齐 PiliPlus Accounts）
@@ -77,9 +105,10 @@ public actor AccountRouter {
         // 若已有角色绑定了同一 UID，同步刷新其凭证
         for role in AccountRole.allCases where role != .anonymous {
             if let existing = try await self.credentials(for: role), existing.mid == credentials.mid {
+                try await credentialStore.save(credentials, for: role)
+                sessionGenerations[role, default: 0] &+= 1
                 memoryCache[role] = credentials
                 clearBuvidActivation(for: role)
-                try await credentialStore.save(credentials, for: role)
             }
         }
     }
@@ -108,9 +137,10 @@ public actor AccountRouter {
         if role == .main {
             try await deleteCredentials(for: .main)
         } else {
+            try await credentialStore.save(.anonymousOverride, for: role)
+            sessionGenerations[role, default: 0] &+= 1
             memoryCache[role] = .anonymousOverride
             clearBuvidActivation(for: role)
-            try await credentialStore.save(.anonymousOverride, for: role)
         }
     }
 
@@ -129,7 +159,8 @@ public actor AccountRouter {
     }
 
     public func isBuvidActivated(for role: AccountRole) async throws -> Bool {
-        guard let creds = try await credentials(for: role), creds.isLoggedIn else {
+        guard let creds = try await resolvedAccountCredentials(for: role, allowMainFallback: true),
+              creds.isLoggedIn else {
             return false
         }
         return activatedSessionKeys.contains(sessionKey(role: role, credentials: creds))
@@ -151,14 +182,16 @@ public actor AccountRouter {
             throw BiliAPIError.invalidURL
         }
 
+        let isHTTPS = (components.scheme?.lowercased() == "https")
+        let isTrustedBili = isHTTPS && Self.isTrustedBiliHost(host)
         let path = components.path
         let isTVLogin = Self.isTVLoginEndpoint(path: path)
         let isLogout = Self.isLogoutEndpoint(path: path)
         let isAppDomain = (host == Self.appHost)
 
-        // AGENTS.md §4: 未登录状态下禁止发送心跳或历史记录上报请求
+        // AGENTS.md §4: 未登录状态下禁止发送心跳或历史记录上报请求（支持默认跟随主账号）
         if role == .heartbeat && Self.isHeartbeatReportEndpoint(path: path) {
-            let heartbeatCreds = try await credentials(for: .heartbeat)
+            let heartbeatCreds = try await resolvedAccountCredentials(for: .heartbeat, allowMainFallback: true)
             guard heartbeatCreds?.isLoggedIn == true else {
                 throw BiliAPIError.unauthenticated
             }
@@ -192,6 +225,7 @@ public actor AccountRouter {
         switch effectiveSigning {
         case let .app(appKey, appSec):
             if !isTVLogin,
+               isTrustedBili,
                let accessKey = roleCreds?.accessKey,
                !accessKey.isEmpty,
                !mergedItems.contains(where: { $0.name == "access_key" }) {
@@ -261,20 +295,24 @@ public actor AccountRouter {
                 request.setValue(BiliAppCreds.webUserAgent, forHTTPHeaderField: "User-Agent")
             }
 
-            let mergedCookies = try await resolvedCookies(
-                for: effectiveRole,
-                roleCredentials: roleCreds,
-                allowAnonymousMerge: !isLogout
-            )
-            if !mergedCookies.isEmpty {
-                let cookieHeader = mergedCookies.keys.sorted()
-                    .compactMap { key -> String? in
-                        guard let value = mergedCookies[key], !value.isEmpty else { return nil }
-                        return "\(key)=\(value)"
+            if isTrustedBili {
+                let mergedCookies = try await resolvedCookies(
+                    for: effectiveRole,
+                    roleCredentials: roleCreds,
+                    allowAnonymousMerge: !isLogout
+                )
+                if !mergedCookies.isEmpty {
+                    let cookieHeader = mergedCookies.keys.sorted()
+                        .compactMap { key -> String? in
+                            guard let value = mergedCookies[key], !value.isEmpty else { return nil }
+                            return "\(key)=\(value)"
+                        }
+                        .joined(separator: "; ")
+                    if !cookieHeader.isEmpty {
+                        request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
                     }
-                    .joined(separator: "; ")
-                if !cookieHeader.isEmpty {
-                    request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+                } else {
+                    request.setValue(nil, forHTTPHeaderField: "Cookie")
                 }
             } else {
                 request.setValue(nil, forHTTPHeaderField: "Cookie")
@@ -288,12 +326,17 @@ public actor AccountRouter {
         from response: HTTPURLResponse,
         for role: AccountRole
     ) async throws {
-        guard let url = response.url else { return }
+        guard let url = response.url,
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              Self.isTrustedBiliHost(host) else {
+            return
+        }
         let path = url.path
         if Self.isTVLoginEndpoint(path: path) || Self.isLogoutEndpoint(path: path) {
             return
         }
-        if url.host?.lowercased() == Self.appHost {
+        if host == Self.appHost {
             return
         }
 
@@ -363,7 +406,8 @@ public actor AccountRouter {
         for role: AccountRole,
         using client: BiliClient
     ) async throws -> Bool {
-        guard let creds = try await credentials(for: role), creds.isLoggedIn else {
+        guard let creds = try await resolvedAccountCredentials(for: role, allowMainFallback: true),
+              creds.isLoggedIn else {
             throw BiliAPIError.unauthenticated
         }
 

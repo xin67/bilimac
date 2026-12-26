@@ -390,7 +390,8 @@ final class AppSettings {
     @ObservationIgnored private var _blockedUpMidSet: Set<Int64> = []
 
     var blockedUpMidSet: Set<Int64> {
-        _blockedUpMidSet
+        _ = blockedUpMids // 注册 Observation 依赖，确保热门流等仅读取 Set 的视图能感知拉黑变更
+        return _blockedUpMidSet
     }
 
     var blockedUpMids: [Int64] {

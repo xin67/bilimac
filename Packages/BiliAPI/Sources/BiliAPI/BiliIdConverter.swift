@@ -20,7 +20,7 @@ public enum BiliIdConverter {
 
     /// Converts a positive Bilibili `aid` (av number) into its canonical `BV1...` identifier.
     public static func av2bv(_ aid: Int64) -> String {
-        guard aid > 0 else { return "" }
+        guard aid > 0 && aid < maxAid else { return "" }
         var chars: [Character] = ["B", "V", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0"]
         var bvIndex = 11
         var tmp = (maxAid | aid) ^ xorCode
@@ -41,7 +41,8 @@ public enum BiliIdConverter {
         let chars = Array(trimmed)
         guard chars.count == 12,
               chars[0] == "B" || chars[0] == "b",
-              chars[1] == "V" || chars[1] == "v" else {
+              chars[1] == "V" || chars[1] == "v",
+              chars[2] == "1" else {
             return 0
         }
         var payload = Array(chars[3..<12])
@@ -50,9 +51,15 @@ public enum BiliIdConverter {
         var tmp: Int64 = 0
         for ch in payload {
             guard let digit = invAlphabet[ch] else { return 0 }
-            tmp = tmp * base + digit
+            let (mul, mulOverflow) = tmp.multipliedReportingOverflow(by: base)
+            if mulOverflow { return 0 }
+            let (sum, addOverflow) = mul.addingReportingOverflow(digit)
+            if addOverflow { return 0 }
+            tmp = sum
         }
-        return (tmp & maskCode) ^ xorCode
+        let aid = (tmp & maskCode) ^ xorCode
+        guard aid > 0 && aid < maxAid else { return 0 }
+        return aid
     }
 
     /// Returns a non-empty BV ID, deriving it from `aid` via `av2bv` when `bvid` is empty.

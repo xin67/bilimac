@@ -72,16 +72,32 @@ public enum BiliCDNResolver {
         return isBiliEdge && url.path.contains("/upgcxcode/")
     }
 
+    /// Validates that a rewritten CDN host belongs to Bilibili's trusted CDN domain suffixes.
+    private static func isTrustedCDNHost(_ rawHost: String) -> Bool {
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !host.isEmpty,
+              host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
+            return false
+        }
+        return host.hasSuffix(".bilivideo.com")
+            || host.hasSuffix(".bilivideo.cn")
+            || host.hasSuffix(".bilivideo.net")
+            || host.hasSuffix(".akamaized.net")
+            || host.hasSuffix(".hdslb.com")
+            || host.hasSuffix(".biliapi.net")
+    }
+
     /// Rewrites a `szbdyd.com` PCDN URL using its `xy_usource` query parameter (matching PiliPlus) or fallback mirror.
     public static func rewriteSZBDYD(_ url: URL, fallbackHost: String = "upos-sz-mirrorcos.bilivideo.com") -> URL? {
-        guard let host = url.host?.lowercased(), host.contains("szbdyd.com") else {
+        guard let host = url.host?.lowercased(),
+              host == "szbdyd.com" || host.hasSuffix(".szbdyd.com") else {
             return nil
         }
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
         }
         let usource = comps.queryItems?.first(where: { $0.name == "xy_usource" })?.value
-        let targetHost = (usource?.isEmpty == false) ? usource! : fallbackHost
+        let targetHost = (usource.map(isTrustedCDNHost) == true) ? usource! : fallbackHost
         comps.scheme = "https"
         comps.host = targetHost
         comps.port = nil

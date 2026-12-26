@@ -79,6 +79,7 @@ final class DownloadManager {
     private(set) var baseDirectory: URL
     private var manifestURL: URL
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var activeTaskTokens: [String: UUID] = [:]
     private var pendingQueue: [PendingDownloadJob] = []
     private var registeredClient: BiliClient?
 
@@ -112,6 +113,7 @@ final class DownloadManager {
         baseDirectory = resolved
         manifestURL = resolved.appendingPathComponent("manifest.json")
         try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        tasks = []
         loadManifest()
     }
 
@@ -386,6 +388,7 @@ final class DownloadManager {
         pendingQueue.removeAll { $0.taskID == id }
         activeTasks[id]?.cancel()
         activeTasks[id] = nil
+        activeTaskTokens[id] = nil
         if let idx = tasks.firstIndex(where: { $0.id == id }) {
             tasks[idx].status = .failed
             tasks[idx].errorMessage = "已取消下载"
@@ -398,6 +401,7 @@ final class DownloadManager {
         pendingQueue.removeAll { $0.taskID == task.id }
         activeTasks[task.id]?.cancel()
         activeTasks[task.id] = nil
+        activeTaskTokens[task.id] = nil
         try? FileManager.default.removeItem(atPath: task.localFilePath)
         if let dmPath = task.localDanmakuPath {
             try? FileManager.default.removeItem(atPath: dmPath)
@@ -430,10 +434,15 @@ final class DownloadManager {
             }
             saveManifest()
 
+            let runToken = UUID()
+            activeTaskTokens[job.taskID] = runToken
             activeTasks[job.taskID] = Task { [weak self] in
                 guard let self else { return }
                 defer {
-                    self.activeTasks[job.taskID] = nil
+                    if self.activeTaskTokens[job.taskID] == runToken {
+                        self.activeTaskTokens[job.taskID] = nil
+                        self.activeTasks[job.taskID] = nil
+                    }
                     self.pumpQueue()
                 }
                 await self.executeDownloadJob(job)
@@ -529,9 +538,11 @@ final class DownloadManager {
     ) async {
         let tempVideoURL = baseDirectory.appendingPathComponent("\(taskID)_video.tmp.mp4")
         let tempAudioURL = baseDirectory.appendingPathComponent("\(taskID)_audio.tmp.m4a")
+        let tempMuxURL = baseDirectory.appendingPathComponent("\(taskID)_mux.tmp.mp4")
         defer {
             try? FileManager.default.removeItem(at: tempVideoURL)
             try? FileManager.default.removeItem(at: tempAudioURL)
+            try? FileManager.default.removeItem(at: tempMuxURL)
         }
 
         do {
@@ -574,21 +585,34 @@ final class DownloadManager {
                 tasks[idx].progress = 0.90
             }
 
-            try? FileManager.default.removeItem(at: destURL)
+            try? FileManager.default.removeItem(at: tempMuxURL)
             if hasAudio {
                 do {
                     try await Self.muxAudioAndVideo(
                         videoURL: tempVideoURL,
                         audioURL: tempAudioURL,
-                        outputURL: destURL
+                        outputURL: tempMuxURL
                     )
                 } catch {
+                    try Task.checkCancellation()
+                    try? FileManager.default.removeItem(at: tempMuxURL)
                     // 若系统 AVAssetExportSession 不支持当前编码（如 AV1/FLAC），尝试本机 ffmpeg 无损混流
-                    if !Self.muxWithLocalFFmpeg(videoURL: tempVideoURL, audioURL: tempAudioURL, outputURL: destURL) {
+                    let muxed = await Self.muxWithLocalFFmpeg(
+                        videoURL: tempVideoURL,
+                        audioURL: tempAudioURL,
+                        outputURL: tempMuxURL
+                    )
+                    try Task.checkCancellation()
+                    if !muxed {
                         throw error
                     }
                 }
+                try Task.checkCancellation()
+                try? FileManager.default.removeItem(at: destURL)
+                try FileManager.default.moveItem(at: tempMuxURL, to: destURL)
             } else {
+                try Task.checkCancellation()
+                try? FileManager.default.removeItem(at: destURL)
                 try FileManager.default.moveItem(at: tempVideoURL, to: destURL)
             }
 
@@ -714,7 +738,7 @@ final class DownloadManager {
         videoURL: URL,
         audioURL: URL,
         outputURL: URL
-    ) -> Bool {
+    ) async -> Bool {
         let candidates = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
         guard let ffmpegPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             return false
@@ -729,14 +753,162 @@ final class DownloadManager {
             "-movflags", "+faststart",
             outputURL.path,
         ]
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-        do {
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 0 && FileManager.default.fileExists(atPath: outputURL.path)
-        } catch {
-            return false
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                final class OneShotFlag: @unchecked Sendable {
+                    private let lock = NSLock()
+                    private var fired = false
+                    func claim() -> Bool {
+                        lock.lock()
+                        defer { lock.unlock() }
+                        guard !fired else { return false }
+                        fired = true
+                        return true
+                    }
+                }
+                let gate = OneShotFlag()
+                let finish: @Sendable (Bool) -> Void = { ok in
+                    if gate.claim() {
+                        continuation.resume(returning: ok)
+                    }
+                }
+                process.terminationHandler = { proc in
+                    let ok = proc.terminationStatus == 0 && FileManager.default.fileExists(atPath: outputURL.path)
+                    finish(ok)
+                }
+                do {
+                    try process.run()
+                    if Task.isCancelled {
+                        process.terminate()
+                    }
+                } catch {
+                    finish(false)
+                }
+            }
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+    }
+
+    private final class EphemeralStreamDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        private let destURL: URL
+        private let onProgress: @Sendable (Int64, Int64) async -> Void
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Int64, Error>?
+        private var finished = false
+        private var totalBytes: Int64 = 0
+        private var lastReportBytes: Int64 = 0
+        private var session: URLSession?
+        private var downloadTask: URLSessionDownloadTask?
+
+        init(destURL: URL, onProgress: @escaping @Sendable (Int64, Int64) async -> Void) {
+            self.destURL = destURL
+            self.onProgress = onProgress
+        }
+
+        func run(request: URLRequest) async throws -> Int64 {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { cont in
+                    lock.lock()
+                    if finished {
+                        lock.unlock()
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    continuation = cont
+                    let config = URLSessionConfiguration.ephemeral
+                    config.httpCookieStorage = nil
+                    config.httpShouldSetCookies = false
+                    config.urlCache = nil
+                    let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+                    let task = session.downloadTask(with: request)
+                    self.session = session
+                    self.downloadTask = task
+                    lock.unlock()
+                    task.resume()
+                }
+            } onCancel: {
+                cancel()
+            }
+        }
+
+        func cancel() {
+            lock.lock()
+            let task = downloadTask
+            let sess = session
+            let cont = finished ? nil : continuation
+            finished = true
+            continuation = nil
+            downloadTask = nil
+            session = nil
+            lock.unlock()
+            task?.cancel()
+            sess?.invalidateAndCancel()
+            cont?.resume(throwing: CancellationError())
+        }
+
+        private func complete(with result: Result<Int64, Error>) {
+            lock.lock()
+            let cont = finished ? nil : continuation
+            let sess = session
+            finished = true
+            continuation = nil
+            downloadTask = nil
+            session = nil
+            lock.unlock()
+            sess?.finishTasksAndInvalidate()
+            cont?.resume(with: result)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didWriteData bytesWritten: Int64,
+            totalBytesWritten: Int64,
+            totalBytesExpectedToWrite: Int64
+        ) {
+            lock.lock()
+            totalBytes = totalBytesWritten
+            let shouldReport = totalBytesWritten - lastReportBytes >= 256 * 1024
+            if shouldReport {
+                lastReportBytes = totalBytesWritten
+            }
+            lock.unlock()
+            if shouldReport {
+                let expected = max(totalBytesExpectedToWrite, 1)
+                let callback = onProgress
+                Task { await callback(totalBytesWritten, expected) }
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didFinishDownloadingTo location: URL
+        ) {
+            if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                complete(with: .failure(BiliAPIError.httpStatus(http.statusCode)))
+                return
+            }
+            do {
+                try? FileManager.default.removeItem(at: destURL)
+                try FileManager.default.moveItem(at: location, to: destURL)
+                let attrs = try? FileManager.default.attributesOfItem(atPath: destURL.path)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? totalBytes
+                complete(with: .success(size))
+            } catch {
+                complete(with: .failure(error))
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let error {
+                complete(with: .failure(error))
+            }
         }
     }
 
@@ -750,40 +922,8 @@ final class DownloadManager {
         request.setValue("\(BiliHost.web)/video/\(bvid)/", forHTTPHeaderField: "Referer")
         request.setValue(BiliAppCreds.webUserAgent, forHTTPHeaderField: "User-Agent")
 
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw BiliAPIError.httpStatus(code)
-        }
-        let expectedLength = max(response.expectedContentLength, 1)
-
-        FileManager.default.createFile(atPath: destURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: destURL)
-        defer { try? handle.close() }
-
-        var buffer = Data()
-        buffer.reserveCapacity(128 * 1024)
-        var totalWritten: Int64 = 0
-        var lastReportBytes: Int64 = 0
-
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            buffer.append(byte)
-            if buffer.count >= 64 * 1024 {
-                try handle.write(contentsOf: buffer)
-                totalWritten += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                if totalWritten - lastReportBytes >= 256 * 1024 {
-                    lastReportBytes = totalWritten
-                    await onProgress(totalWritten, expectedLength)
-                }
-            }
-        }
-        if !buffer.isEmpty {
-            try handle.write(contentsOf: buffer)
-            totalWritten += Int64(buffer.count)
-        }
-        return totalWritten
+        let downloader = EphemeralStreamDownloader(destURL: destURL, onProgress: onProgress)
+        return try await downloader.run(request: request)
     }
 
     private func updateProgress(taskID: String, bytes: Int64, progress: Double) {
@@ -794,8 +934,12 @@ final class DownloadManager {
     }
 
     private func loadManifest() {
-        guard let data = try? Data(contentsOf: manifestURL),
-              let decoded = try? JSONDecoder().decode([OfflineDownloadTask].self, from: data) else {
+        guard FileManager.default.fileExists(atPath: manifestURL.path) else { return }
+        guard let data = try? Data(contentsOf: manifestURL), !data.isEmpty else { return }
+        guard let decoded = try? JSONDecoder().decode([OfflineDownloadTask].self, from: data) else {
+            let ts = Int(Date().timeIntervalSince1970)
+            let backupURL = baseDirectory.appendingPathComponent("manifest.json.corrupted.\(ts)")
+            try? FileManager.default.moveItem(at: manifestURL, to: backupURL)
             return
         }
         tasks = decoded.map { item in
@@ -810,7 +954,7 @@ final class DownloadManager {
 
     private func saveManifest() {
         if let data = try? JSONEncoder().encode(tasks) {
-            try? data.write(to: manifestURL)
+            try? data.write(to: manifestURL, options: [.atomic])
         }
     }
 }

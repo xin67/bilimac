@@ -995,7 +995,7 @@ public struct VideoService: Sendable {
         seasonId: Int64 = 0,
         pgcType: Int = 0
     ) async throws {
-        guard let creds = try await client.router.credentials(for: .heartbeat),
+        guard let creds = try await client.router.resolvedCredentials(for: .heartbeat),
               creds.isLoggedIn,
               !creds.csrf.isEmpty else {
             throw BiliAPIError.unauthenticated
