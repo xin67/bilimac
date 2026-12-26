@@ -384,6 +384,16 @@ final class DownloadManager {
         toastCenter.show("已清理 \(completed.count) 条已完成缓存", systemImage: "trash")
     }
 
+    func resetAllTasksForCacheClear() {
+        pendingQueue.removeAll()
+        for task in activeTasks.values {
+            task.cancel()
+        }
+        activeTasks.removeAll()
+        activeTaskTokens.removeAll()
+        tasks.removeAll()
+    }
+
     func cancelDownload(id: String) {
         pendingQueue.removeAll { $0.taskID == id }
         activeTasks[id]?.cancel()

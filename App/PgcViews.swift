@@ -57,6 +57,9 @@ final class PgcFeedViewModel {
     func switchSelection(userMid: Int64?) async {
         let key = cacheKey(mode: mode, seasonType: selectedSeasonType)
         if let cached = cachedPages[key] {
+            requestGeneration += 1
+            isLoading = false
+            isLoadingMore = false
             items = cached.items
             currentPage = cached.page
             hasMore = cached.hasMore
@@ -124,11 +127,16 @@ final class PgcFeedViewModel {
 
     func loadMore(userMid: Int64?) async {
         guard hasMore, !isLoading, !isLoadingMore else { return }
+        let gen = requestGeneration
         let targetMode = mode
         let targetSeasonType = selectedSeasonType
         isLoadingMore = true
         errorMessage = nil
-        defer { isLoadingMore = false }
+        defer {
+            if gen == requestGeneration {
+                isLoadingMore = false
+            }
+        }
 
         let nextPage = currentPage + 1
         do {
@@ -157,6 +165,7 @@ final class PgcFeedViewModel {
                 nextHasMore = page.hasMore
             }
 
+            guard gen == requestGeneration else { return }
             var existingIDs = Set(items.map(\.id))
             for item in newItems where existingIDs.insert(item.id).inserted {
                 items.append(item)

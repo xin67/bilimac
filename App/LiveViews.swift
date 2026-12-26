@@ -80,6 +80,9 @@ final class LiveFeedViewModel {
         }
         let key = cacheKey(mode: mode, area: selectedArea, sortType: selectedSortType)
         if let cached = cachedPages[key] {
+            requestGeneration += 1
+            isLoading = false
+            isLoadingMore = false
             rooms = cached.rooms
             sortTags = cached.sortTags
             currentPage = cached.page
@@ -87,6 +90,9 @@ final class LiveFeedViewModel {
             return
         }
         if mode == .search && searchKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            requestGeneration += 1
+            isLoading = false
+            isLoadingMore = false
             rooms = []
             errorMessage = nil
             return
@@ -148,6 +154,8 @@ final class LiveFeedViewModel {
         requestGeneration += 1
         let gen = requestGeneration
         let targetMode = mode
+        var targetArea = selectedArea
+        let targetSort = selectedSortType
         isLoading = true
         errorMessage = nil
         defer {
@@ -168,11 +176,12 @@ final class LiveFeedViewModel {
             case .areas:
                 await loadAreasIfNeeded()
                 guard gen == requestGeneration else { return }
-                if let area = selectedArea {
+                targetArea = selectedArea
+                if let area = targetArea {
                     let pageResult = try await liveService.fetchAreaRooms(
                         parentAreaId: area.parentId,
                         areaId: area.id,
-                        sortType: selectedSortType,
+                        sortType: targetSort,
                         page: 1,
                         pageSize: 24
                     )
@@ -194,7 +203,7 @@ final class LiveFeedViewModel {
             guard gen == requestGeneration else { return }
             rooms = fetched
             sortTags = fetchedTags
-            let key = cacheKey(mode: targetMode, area: selectedArea, sortType: selectedSortType)
+            let key = cacheKey(mode: targetMode, area: targetArea, sortType: targetSort)
             cachedPages[key] = CachedLivePage(rooms: fetched, sortTags: fetchedTags, page: 1)
         } catch {
             guard gen == requestGeneration else { return }
@@ -204,12 +213,17 @@ final class LiveFeedViewModel {
 
     func loadMore() async {
         guard !isLoading, !isLoadingMore else { return }
+        let gen = requestGeneration
         let targetMode = mode
         let targetArea = selectedArea
         let targetSort = selectedSortType
         isLoadingMore = true
         errorMessage = nil
-        defer { isLoadingMore = false }
+        defer {
+            if gen == requestGeneration {
+                isLoadingMore = false
+            }
+        }
 
         do {
             let nextPage = currentPage + 1
@@ -238,6 +252,7 @@ final class LiveFeedViewModel {
                 fetched = try await liveService.searchLiveRooms(keyword: trimmed, page: nextPage)
             }
 
+            guard gen == requestGeneration else { return }
             var existingIDs = Set(rooms.map(\.id))
             for room in fetched where existingIDs.insert(room.id).inserted {
                 rooms.append(room)
@@ -246,6 +261,7 @@ final class LiveFeedViewModel {
             let key = cacheKey(mode: targetMode, area: targetArea, sortType: targetSort)
             cachedPages[key] = CachedLivePage(rooms: rooms, sortTags: sortTags, page: currentPage)
         } catch {
+            guard gen == requestGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -1114,6 +1130,9 @@ final class LiveRoomDetailViewModel {
     private var heartbeatTask: Task<Void, Never>?
     private var timerTask: Task<Void, Never>?
     private var videoOutput: AVPlayerItemVideoOutput?
+    @ObservationIgnored private var itemStatusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var itemFailedEndObserver: NSObjectProtocol?
+    private var failedRouteIDs: Set<String> = []
     private let ciContext = CIContext()
     var elapsedLiveDurationText: String = ""
 
@@ -1202,6 +1221,7 @@ final class LiveRoomDetailViewModel {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
+        failedRouteIDs.removeAll()
         defer { isLoading = false }
 
         startClockLoop()
@@ -1362,6 +1382,7 @@ final class LiveRoomDetailViewModel {
         guard selectedQn != qn else { return }
         selectedQn = qn
         selectedRouteId = nil
+        failedRouteIDs.removeAll()
         triggerReloadStream()
     }
 
@@ -1384,6 +1405,7 @@ final class LiveRoomDetailViewModel {
         guard !isDisappeared else { return }
         isLoading = true
         errorMessage = nil
+        failedRouteIDs.removeAll()
         defer { isLoading = false }
 
         do {
@@ -1647,6 +1669,7 @@ final class LiveRoomDetailViewModel {
         Task { await wsClient.disconnect() }
         isDanmakuConnected = false
         screenDanmakuController.clear()
+        clearPlayerItemObservers()
         player.pause()
         player.replaceCurrentItem(with: nil)
     }
@@ -1819,7 +1842,32 @@ final class LiveRoomDetailViewModel {
         }
     }
 
+    private func clearPlayerItemObservers() {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        if let obs = itemFailedEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+            itemFailedEndObserver = nil
+        }
+    }
+
+    private func handlePlayerItemFailure(itemID: ObjectIdentifier, errorDescription: String?) {
+        guard !isDisappeared, player.currentItem.map(ObjectIdentifier.init) == itemID else { return }
+        if let currentId = selectedRouteId {
+            failedRouteIDs.insert(currentId)
+        }
+        if let nextRoute = avPlayerRoutes.first(where: { !failedRouteIDs.contains($0.id) }) {
+            selectedRouteId = nextRoute.id
+            playStreamURL(nextRoute.url)
+            toastCenter.show("当前路线异常，已自动切换至 \(nextRoute.displayName)", systemImage: "arrow.triangle.2.circlepath")
+            return
+        }
+        isPlaying = false
+        errorMessage = "直播流播放失败：\(errorDescription ?? "连接中断")"
+    }
+
     private func playStreamURL(_ targetURL: URL) {
+        clearPlayerItemObservers()
         let headers: [String: String] = [
             "Referer": "\(BiliHost.web)/",
             "User-Agent": BiliAppCreds.webUserAgent,
@@ -1829,6 +1877,24 @@ final class LiveRoomDetailViewModel {
             options: ["AVURLAssetHTTPHeaderFieldsKey": headers]
         )
         let item = AVPlayerItem(asset: asset)
+        let itemID = ObjectIdentifier(item)
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            guard observedItem.status == .failed else { return }
+            let errDesc = observedItem.error?.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.handlePlayerItemFailure(itemID: itemID, errorDescription: errDesc)
+            }
+        }
+        itemFailedEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] note in
+            let errDesc = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.handlePlayerItemFailure(itemID: itemID, errorDescription: errDesc)
+            }
+        }
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ])
@@ -1869,6 +1935,7 @@ struct LiveRoomDetailView: View {
     @FocusState private var isDanmakuInputFocused: Bool
     @State private var viewModel: LiveRoomDetailViewModel
     @State private var isInspectorPresented = true
+    @State private var liveInspectorWidth: Double? = nil
     @State private var inspectorDragStartWidth: Double? = nil
     @State private var activeInspectorTab: LiveInspectorTab = .chat
     @State private var isPresentingLiveTools = false
@@ -1905,7 +1972,7 @@ struct LiveRoomDetailView: View {
     var body: some View {
         VideoDetailResponsiveSplitLayout(
             inspectorPresented: isInspectorPresented,
-            desiredInspectorWidth: CGFloat(storedInspectorWidth),
+            desiredInspectorWidth: CGFloat(liveInspectorWidth ?? storedInspectorWidth),
             minInspectorWidth: CGFloat(Self.minInspectorWidth),
             maxInspectorWidth: CGFloat(Self.maxInspectorWidth),
             minPrimaryWidth: 440,
@@ -1933,19 +2000,24 @@ struct LiveRoomDetailView: View {
                 InspectorResizeHandle(
                     onDragChanged: { translationX in
                         if inspectorDragStartWidth == nil {
-                            inspectorDragStartWidth = storedInspectorWidth
+                            inspectorDragStartWidth = liveInspectorWidth ?? storedInspectorWidth
                         }
                         let base = inspectorDragStartWidth ?? storedInspectorWidth
-                        storedInspectorWidth = min(
+                        liveInspectorWidth = min(
                             Self.maxInspectorWidth,
                             max(Self.minInspectorWidth, base - Double(translationX))
                         )
                     },
                     onDragEnded: {
+                        if let finalWidth = liveInspectorWidth {
+                            storedInspectorWidth = finalWidth
+                            liveInspectorWidth = nil
+                        }
                         inspectorDragStartWidth = nil
                     },
                     onReset: {
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                            liveInspectorWidth = nil
                             storedInspectorWidth = Self.defaultInspectorWidth
                         }
                     }

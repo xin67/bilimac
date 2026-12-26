@@ -155,8 +155,13 @@ public actor WbiSigner {
     @discardableResult
     public func updateKeys(imgKey: String, subKey: String, now: Date = Date()) -> String {
         let key = Self.mixinKey(imgKey: imgKey, subKey: subKey)
-        cachedMixinKey = key
-        cachedDate = now
+        if key.count == 32 {
+            cachedMixinKey = key
+            cachedDate = now
+        } else {
+            cachedMixinKey = nil
+            cachedDate = nil
+        }
         return key
     }
 

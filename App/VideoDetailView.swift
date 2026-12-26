@@ -289,6 +289,7 @@ final class VideoDetailViewModel {
         MPVLibraryLoader.isAvailable
     }
     private var playbackLoadTask: Task<Void, Never>?
+    private var playbackLoadGeneration: UInt64 = 0
     private var sponsorLoadTask: Task<Void, Never>?
     private var videoshotLoadTask: Task<Void, Never>?
     private var initialDanmakuLoadTask: Task<Void, Never>?
@@ -1337,6 +1338,7 @@ final class VideoDetailViewModel {
             }
         }
 
+        playbackLoadGeneration &+= 1
         playbackLoadTask?.cancel()
         playbackLoadTask = nil
         sponsorLoadTask?.cancel()
@@ -1720,12 +1722,14 @@ final class VideoDetailViewModel {
     }
 
     private func triggerPlaybackLoad(cid: Int64, qn: Int, startTime: Double) {
+        playbackLoadGeneration &+= 1
+        let gen = playbackLoadGeneration
         playbackLoadTask?.cancel()
         resetPerCIDOverlays(startTime: startTime)
 
         playbackLoadTask = Task { [weak self] in
             guard let self else { return }
-            await self.loadPlaybackStream(cid: cid, qn: qn, startTime: startTime)
+            await self.loadPlaybackStream(cid: cid, qn: qn, startTime: startTime, generation: gen)
         }
     }
 
@@ -1764,11 +1768,16 @@ final class VideoDetailViewModel {
         hasHandledPlaybackEnd = false
     }
 
-    private func loadPlaybackStream(cid: Int64, qn: Int, startTime: Double) async {
+    private func loadPlaybackStream(cid: Int64, qn: Int, startTime: Double, generation: UInt64) async {
         guard cid > 0 else { return }
         isLoadingStream = true
         errorMessage = nil
-        defer { isLoadingStream = false }
+        defer {
+            if playbackLoadGeneration == generation {
+                isLoadingStream = false
+                isSilentEngineSwitch = false
+            }
+        }
 
         let aid = detail?.aid ?? seedItem.aid
         let bvid = BiliIdConverter.resolveBvid(bvid: detail?.bvid ?? seedItem.bvid, aid: aid)
@@ -1831,7 +1840,7 @@ final class VideoDetailViewModel {
                 seasonId: seedItem.seasonId,
                 aid: aid
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, playbackLoadGeneration == generation else { return }
 
             playStreamInfo = streamInfo
             updateQualityOptions(from: streamInfo)
@@ -1889,6 +1898,7 @@ final class VideoDetailViewModel {
                     mpvEngine.enableHardwareDecode = settings.enableHardwareDecode
                     applyMPVSuperResolutionAndAudio()
                     try await mpvEngine.load(effectiveSource)
+                    guard playbackLoadGeneration == generation else { return }
                     isSilentEngineSwitch = false
                     guard !Task.isCancelled else {
                         mpvEngine.shutdown()
@@ -1902,6 +1912,7 @@ final class VideoDetailViewModel {
                         mpvEngine.pause()
                     }
                 } catch BiliMediaError.mpvUnavailable {
+                    guard playbackLoadGeneration == generation else { return }
                     isSilentEngineSwitch = false
                     selectedEngineKind = .avplayer
                     let fallbackSource = try buildPlaybackSource(
@@ -1912,6 +1923,7 @@ final class VideoDetailViewModel {
                         startTime: effectiveStartTime
                     )
                     try await avPlayerEngine.load(fallbackSource)
+                    guard playbackLoadGeneration == generation else { return }
                     guard !Task.isCancelled else {
                         avPlayerEngine.shutdown()
                         return
@@ -1926,6 +1938,7 @@ final class VideoDetailViewModel {
                 }
             } else {
                 try await avPlayerEngine.load(effectiveSource)
+                guard playbackLoadGeneration == generation else { return }
                 isSilentEngineSwitch = false
                 guard !Task.isCancelled else {
                     avPlayerEngine.shutdown()
@@ -1944,7 +1957,7 @@ final class VideoDetailViewModel {
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, playbackLoadGeneration == generation else { return }
             errorMessage = error.localizedDescription
         }
     }

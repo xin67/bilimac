@@ -71,21 +71,36 @@ public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
                     continue
                 }
                 if http.statusCode == 206 {
+                    if byteRange.count > 0 && data.isEmpty {
+                        lastError = BiliMediaError.upstreamFailed("Upstream HTTP 206 returned empty body for \(url.host ?? "cdn")")
+                        continue
+                    }
+                    if let contentRange = http.value(forHTTPHeaderField: "Content-Range")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       contentRange.lowercased().hasPrefix("bytes ") {
+                        let rangeSpec = contentRange.dropFirst("bytes ".count)
+                        if let dashIdx = rangeSpec.firstIndex(of: "-"),
+                           let parsedStart = Int64(rangeSpec[..<dashIdx]),
+                           parsedStart != byteRange.lower {
+                            lastError = BiliMediaError.upstreamFailed("Upstream Content-Range start \(parsedStart) != \(byteRange.lower) for \(url.host ?? "cdn")")
+                            continue
+                        }
+                    }
                     if let host = url.host?.lowercased() {
                         stickyFastHost.withLock { $0 = host }
                     }
                     return data
                 }
                 if http.statusCode == 200 {
+                    let start = Int(byteRange.lower)
+                    let end = Int(byteRange.upper)
+                    guard start >= 0 && start < data.count else {
+                        lastError = BiliMediaError.upstreamFailed("Upstream HTTP 200 body (\(data.count) bytes) shorter than range start \(start) for \(url.host ?? "cdn")")
+                        continue
+                    }
                     if let host = url.host?.lowercased() {
                         stickyFastHost.withLock { $0 = host }
                     }
-                    let start = Int(byteRange.lower)
-                    let end = Int(byteRange.upper)
-                    if start >= 0 && end < data.count {
-                        return Data(data[start...end])
-                    }
-                    return data
+                    return Data(data[start...min(end, data.count - 1)])
                 }
                 lastError = BiliMediaError.upstreamFailed("Upstream HTTP \(http.statusCode) for \(url.host ?? "cdn")")
             } catch is CancellationError {
@@ -129,6 +144,7 @@ private enum ParsedByteRange: Sendable, Equatable {
 public final class DashBridge: Sendable {
     private struct MutableState: @unchecked Sendable {
         var isClosed = false
+        var sessionGeneration: UInt64 = 0
         var listener: NWListener?
         var port: UInt16?
         var session: BridgeSession?
@@ -163,7 +179,11 @@ public final class DashBridge: Sendable {
 
     public func start(source: MediaPlaybackSource, allowHDRVideoRange: Bool = true) async throws -> URL {
         close()
-        state.withLock { $0.isClosed = false }
+        let gen = state.withLock { st -> UInt64 in
+            st.isClosed = false
+            st.sessionGeneration &+= 1
+            return st.sessionGeneration
+        }
 
         guard !source.video.urls.isEmpty else {
             throw BiliMediaError.invalidSource("Video track has no URLs")
@@ -225,6 +245,9 @@ public final class DashBridge: Sendable {
         }()
 
         let (vInitBytes, vBytes, aInitBytes, aBytes) = try await (videoInitData, videoSidxData, audioInitData, audioSidxData)
+        guard state.withLock({ !$0.isClosed && $0.sessionGeneration == gen }) else {
+            throw CancellationError()
+        }
         let videoInitInspection = MP4InitPatcher.inspectAndPatchVideoInit(vInitBytes)
         let (_, videoSegments) = try SegmentIndexParser.parse(vBytes, beginning: videoIndexSpan.lower)
         let videoPlaylist = Self.buildMediaPlaylist(segments: videoSegments)
@@ -276,23 +299,29 @@ public final class DashBridge: Sendable {
             throw BiliMediaError.bridgeFailed("Failed to create NWListener: \(error.localizedDescription)")
         }
 
-        state.withLock {
-            $0.listener = listener
-            $0.session = session
-            $0.initCache.removeAll()
-            $0.initCache["v/init.mp4"] = videoInitInspection.patchedData
+        let installed = state.withLock { st -> Bool in
+            guard !st.isClosed, st.sessionGeneration == gen else { return false }
+            st.listener = listener
+            st.session = session
+            st.initCache.removeAll()
+            st.initCache["v/init.mp4"] = videoInitInspection.patchedData
             if let aInitBytes {
-                $0.initCache["a/init.mp4"] = aInitBytes
+                st.initCache["a/init.mp4"] = aInitBytes
             }
-            $0.segmentCache.removeAll()
-            $0.segmentCacheOrder.removeAll()
-            $0.segmentCacheBytes = 0
+            st.segmentCache.removeAll()
+            st.segmentCacheOrder.removeAll()
+            st.segmentCacheBytes = 0
+            return true
+        }
+        guard installed else {
+            listener.cancel()
+            throw CancellationError()
         }
 
         // Proactively warm the first 2 video & audio segments in parallel while AVPlayer parses master.m3u8
-        prefetchSegments(trackPrefix: "v", track: videoTrack, indices: [0, 1], source: source)
+        prefetchSegments(trackPrefix: "v", track: videoTrack, indices: [0, 1], source: source, generation: gen)
         if let audioTrack {
-            prefetchSegments(trackPrefix: "a", track: audioTrack, indices: [0, 1], source: source)
+            prefetchSegments(trackPrefix: "a", track: audioTrack, indices: [0, 1], source: source, generation: gen)
         }
 
         let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
@@ -311,8 +340,17 @@ public final class DashBridge: Sendable {
                 switch newState {
                 case .ready:
                     if let assignedPort = listener.port?.rawValue, assignedPort > 0 {
-                        self?.state.withLock { $0.port = assignedPort }
-                        resumeOnce(.success(assignedPort))
+                        let accepted = self?.state.withLock { st -> Bool in
+                            guard !st.isClosed, st.sessionGeneration == gen else { return false }
+                            st.port = assignedPort
+                            return true
+                        } ?? false
+                        if accepted {
+                            resumeOnce(.success(assignedPort))
+                        } else {
+                            listener.cancel()
+                            resumeOnce(.failure(CancellationError()))
+                        }
                     } else {
                         resumeOnce(.failure(BiliMediaError.bridgeFailed("NWListener ready without port")))
                     }
@@ -332,6 +370,11 @@ public final class DashBridge: Sendable {
             listener.start(queue: queue)
         }
 
+        guard state.withLock({ !$0.isClosed && $0.sessionGeneration == gen }) else {
+            listener.cancel()
+            throw CancellationError()
+        }
+
         guard let masterURL = URL(string: "http://127.0.0.1:\(port)/\(token)/master.m3u8") else {
             close()
             throw BiliMediaError.bridgeFailed("Failed to compose loopback master.m3u8 URL")
@@ -342,6 +385,7 @@ public final class DashBridge: Sendable {
     public func close() {
         let resources: (NWListener?, [NWConnection], [Task<Void, Never>], [Task<Data, Error>]) = state.withLock { st in
             st.isClosed = true
+            st.sessionGeneration &+= 1
             let listener = st.listener
             let connections = Array(st.connections.values)
             let tasks = Array(st.tasks.values)
@@ -380,7 +424,8 @@ public final class DashBridge: Sendable {
         trackPrefix: String,
         track: IndexedTrack,
         indices: [Int],
-        source: MediaPlaybackSource
+        source: MediaPlaybackSource,
+        generation: UInt64
     ) {
         for idx in indices {
             guard idx >= 0, idx < track.segments.count else { continue }
@@ -390,7 +435,7 @@ public final class DashBridge: Sendable {
             guard span.count <= 10 * 1024 * 1024 else { continue }
 
             let shouldStart = state.withLock { st -> Bool in
-                guard !st.isClosed else { return false }
+                guard !st.isClosed, st.sessionGeneration == generation else { return false }
                 if st.segmentCache[key] != nil || st.inFlightPrefetches[key] != nil {
                     return false
                 }
@@ -405,12 +450,12 @@ public final class DashBridge: Sendable {
                     referer: source.referer,
                     userAgent: source.userAgent
                 )
-                self?.storeSegmentInCache(key: key, data: data)
+                self?.storeSegmentInCache(key: key, data: data, generation: generation)
                 return data
             }
 
             state.withLock { st in
-                if st.isClosed {
+                if st.isClosed || st.sessionGeneration != generation {
                     prefetchTask.cancel()
                 } else {
                     st.inFlightPrefetches[key] = prefetchTask
@@ -421,15 +466,17 @@ public final class DashBridge: Sendable {
             Task { [weak self] in
                 _ = try? await prefetchTask.value
                 self?.state.withLock { st in
-                    _ = st.inFlightPrefetches.removeValue(forKey: key)
+                    if st.sessionGeneration == generation {
+                        _ = st.inFlightPrefetches.removeValue(forKey: key)
+                    }
                 }
             }
         }
     }
 
-    private func storeSegmentInCache(key: String, data: Data) {
+    private func storeSegmentInCache(key: String, data: Data, generation: UInt64) {
         state.withLock { st in
-            guard !st.isClosed else { return }
+            guard !st.isClosed, st.sessionGeneration == generation else { return }
             if let existing = st.segmentCache[key] {
                 st.segmentCacheBytes -= existing.count
                 st.segmentCacheOrder.removeAll { $0 == key }
@@ -545,7 +592,10 @@ public final class DashBridge: Sendable {
             return
         }
 
-        guard let session = state.withLock({ $0.session }) else {
+        guard let (session, generation) = state.withLock({ st -> (BridgeSession, UInt64)? in
+            guard !st.isClosed, let s = st.session else { return nil }
+            return (s, st.sessionGeneration)
+        }) else {
             sendPlainResponse(
                 on: connection,
                 connectionID: connectionID,
@@ -616,6 +666,7 @@ public final class DashBridge: Sendable {
                 source: session.source,
                 rangeHeader: request.headers["range"],
                 headOnly: headOnly,
+                generation: generation,
                 on: connection,
                 connectionID: connectionID
             )
@@ -633,6 +684,7 @@ public final class DashBridge: Sendable {
                 source: session.source,
                 rangeHeader: request.headers["range"],
                 headOnly: headOnly,
+                generation: generation,
                 on: connection,
                 connectionID: connectionID
             )
@@ -650,7 +702,8 @@ public final class DashBridge: Sendable {
                         trackPrefix: "v",
                         track: session.video,
                         indices: [segIdx + 1, segIdx + 2],
-                        source: session.source
+                        source: session.source,
+                        generation: generation
                     )
                 }
                 serveTrackSpan(
@@ -661,6 +714,7 @@ public final class DashBridge: Sendable {
                     source: session.source,
                     rangeHeader: request.headers["range"],
                     headOnly: headOnly,
+                    generation: generation,
                     on: connection,
                     connectionID: connectionID
                 )
@@ -677,7 +731,8 @@ public final class DashBridge: Sendable {
                         trackPrefix: "a",
                         track: audio,
                         indices: [segIdx + 1, segIdx + 2],
-                        source: session.source
+                        source: session.source,
+                        generation: generation
                     )
                 }
                 serveTrackSpan(
@@ -688,6 +743,7 @@ public final class DashBridge: Sendable {
                     source: session.source,
                     rangeHeader: request.headers["range"],
                     headOnly: headOnly,
+                    generation: generation,
                     on: connection,
                     connectionID: connectionID
                 )
@@ -705,6 +761,7 @@ public final class DashBridge: Sendable {
         source: MediaPlaybackSource,
         rangeHeader: String?,
         headOnly: Bool,
+        generation: UInt64,
         on connection: NWConnection,
         connectionID: UUID
     ) {
@@ -795,7 +852,7 @@ public final class DashBridge: Sendable {
                         ? MP4InitPatcher.inspectAndPatchVideoInit(rawInit).patchedData
                         : rawInit
                     self.state.withLock { st in
-                        if !st.isClosed {
+                        if !st.isClosed && st.sessionGeneration == generation {
                             st.initCache[cacheKey] = fullInit
                         }
                     }
@@ -823,7 +880,7 @@ public final class DashBridge: Sendable {
                         userAgent: source.userAgent
                     )
                     if let segmentKey, !requestedRange.isPartial {
-                        self.storeSegmentInCache(key: segmentKey, data: upstreamData)
+                        self.storeSegmentInCache(key: segmentKey, data: upstreamData, generation: generation)
                     }
                 }
 
@@ -852,7 +909,7 @@ public final class DashBridge: Sendable {
         }
 
         let registered = state.withLock { st -> Bool in
-            guard !st.isClosed else { return false }
+            guard !st.isClosed, st.sessionGeneration == generation else { return false }
             st.tasks[taskID] = task
             return true
         }

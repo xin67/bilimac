@@ -65,19 +65,29 @@ public final class AVPlayerEngine: PlaybackEngine {
         self.player.isMuted = false
     }
 
+    private var loadGeneration: UInt64 = 0
+
     public func load(_ source: MediaPlaybackSource) async throws {
+        loadGeneration &+= 1
+        let gen = loadGeneration
         shutdown()
         state = .loading
         pendingStartTime = max(0, source.startTime)
 
+        var localBridge: DashBridge?
         do {
             let playerItem: AVPlayerItem
             if source.video.initializationRange != nil, source.video.indexRange != nil {
                 let bridge = DashBridge(fetcher: byteFetcher)
+                localBridge = bridge
                 let masterURL = try await bridge.start(
                     source: source,
                     allowHDRVideoRange: AVPlayer.eligibleForHDRPlayback
                 )
+                guard gen == loadGeneration else {
+                    bridge.close()
+                    return
+                }
                 self.dashBridge = bridge
                 let asset = AVURLAsset(url: masterURL)
                 playerItem = AVPlayerItem(asset: asset)
@@ -96,6 +106,10 @@ public final class AVPlayerEngine: PlaybackEngine {
                 playerItem = AVPlayerItem(asset: asset)
             }
 
+            guard gen == loadGeneration else {
+                localBridge?.close()
+                return
+            }
             playerItem.preferredForwardBufferDuration = 20.0
             playerItem.canUseNetworkResourcesForLiveStreamingWhilePaused = true
 
@@ -111,10 +125,13 @@ public final class AVPlayerEngine: PlaybackEngine {
                 _ = await seek(to: target)
             }
         } catch {
-            dashBridge?.close()
-            dashBridge = nil
-            pendingStartTime = 0
-            state = .failed(error.localizedDescription)
+            localBridge?.close()
+            if gen == loadGeneration {
+                dashBridge?.close()
+                dashBridge = nil
+                pendingStartTime = 0
+                state = .failed(error.localizedDescription)
+            }
             throw error
         }
     }
@@ -154,6 +171,9 @@ public final class AVPlayerEngine: PlaybackEngine {
         let completed = await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
         if completed {
             currentTime = clamped
+            if state == .ended {
+                state = .paused
+            }
         }
         return completed
     }

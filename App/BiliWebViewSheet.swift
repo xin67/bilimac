@@ -35,6 +35,8 @@ struct BiliAuthenticatedWebView: NSViewRepresentable {
             }
             decisionHandler(.allow)
         }
+
+        var lastLoadedInputURL: URL?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -45,12 +47,14 @@ struct BiliAuthenticatedWebView: NSViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.customUserAgent = BiliAppCreds.webUserAgent
+        context.coordinator.lastLoadedInputURL = url
         loadWithCookies(in: webView)
         return webView
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
-        if nsView.url != url {
+        if context.coordinator.lastLoadedInputURL != url {
+            context.coordinator.lastLoadedInputURL = url
             loadWithCookies(in: nsView)
         }
     }

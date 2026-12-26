@@ -176,6 +176,24 @@ public final class MPVPlaybackEngine: PlaybackEngine {
         self.customSearchPaths = searchPaths
     }
 
+    isolated deinit {
+        pollTask?.cancel()
+        pollTask = nil
+        renderHostView?.detachRenderContext()
+        let oldLibrary = library
+        let oldHandle = mpvHandle
+        mpvHandle = nil
+        library = nil
+        if let oldLibrary, let oldHandle {
+            let rawPtr = UInt(bitPattern: oldHandle)
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let ptr = OpaquePointer(bitPattern: rawPtr) {
+                    oldLibrary.mpvTerminateDestroy(ptr)
+                }
+            }
+        }
+    }
+
     /// Registers `container` as an active mount target and reparents the single persistent
     /// `MPVMetalHostNSView` into the highest-priority active container (fullscreen always takes
     /// precedence over a dying inline container during SwiftUI transition ticks).
@@ -472,6 +490,9 @@ public final class MPVPlaybackEngine: PlaybackEngine {
         let code = library.runCommand(handle, ["seek", String(format: "%.3f", clamped), "absolute"])
         if code >= 0 {
             currentTime = clamped
+            if state == .ended {
+                state = .paused
+            }
             return true
         }
         return false

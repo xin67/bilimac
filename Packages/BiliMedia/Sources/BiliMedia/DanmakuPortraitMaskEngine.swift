@@ -445,8 +445,11 @@ public final class DanmakuPortraitMaskController {
                     maskVersion &+= 1
                 }
                 activeSource = .webmask(fps: archive.fps)
-                return
+            } else if currentMaskImage != nil {
+                currentMaskImage = nil
+                maskVersion &+= 1
             }
+            return
         }
 
         // 2. Universal fallback: macOS Vision on-device person segmentation (works on every AVPlayer video)
@@ -501,6 +504,9 @@ public final class DanmakuPortraitMaskController {
                 maskVersion &+= 1
             }
             activeSource = .appleVision
+        } else if currentMaskImage != nil {
+            currentMaskImage = nil
+            maskVersion &+= 1
         }
     }
 

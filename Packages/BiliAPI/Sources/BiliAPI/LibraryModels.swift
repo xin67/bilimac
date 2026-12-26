@@ -505,11 +505,16 @@ enum FlexibleStatParser {
         if let exact = Int64(raw) {
             return exact
         }
-        if raw.hasSuffix("万"), let num = Double(raw.dropLast()) {
-            return Int64(num * 10_000.0)
+        let maxSafe = Double(Int64.max / 2)
+        if raw.hasSuffix("万"), let num = Double(raw.dropLast()), num.isFinite {
+            let scaled = num * 10_000.0
+            guard scaled.isFinite else { return 0 }
+            return Int64(min(max(scaled, -maxSafe), maxSafe))
         }
-        if raw.hasSuffix("亿"), let num = Double(raw.dropLast()) {
-            return Int64(num * 100_000_000.0)
+        if raw.hasSuffix("亿"), let num = Double(raw.dropLast()), num.isFinite {
+            let scaled = num * 100_000_000.0
+            guard scaled.isFinite else { return 0 }
+            return Int64(min(max(scaled, -maxSafe), maxSafe))
         }
         return 0
     }

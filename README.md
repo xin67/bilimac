@@ -7,8 +7,8 @@
 **原生 macOS Swift 6 / SwiftUI 第三方 Bilibili 桌面客户端**
 
 <p>
-  <img src="https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white" alt="macOS 14.0+" />
-  <img src="https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white" alt="Swift 6.0" />
+  <img src="https://img.shields.io/badge/macOS-26.0%2B-000000?logo=apple&logoColor=white" alt="macOS 26.0+" />
+  <img src="https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white" alt="Swift 6.2" />
   <img src="https://img.shields.io/badge/SPM%20Dependencies-0-34C759" alt="Zero SPM Dependencies" />
   <img src="https://img.shields.io/badge/UI-Apple%20Liquid%20Glass-0A84FF" alt="Apple Liquid Glass" />
 </p>

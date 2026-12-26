@@ -116,6 +116,7 @@ enum BiliCacheManager {
         case .avatarMemory:
             BiliAvatarImageCache.shared.clearAll()
         case .offlineDownloads:
+            DownloadManager.shared.resetAllTasksForCacheClear()
             let dir = offlineDownloadsDirectory()
             await Task.detached(priority: .utility) {
                 Self.clearDirectoryContents(at: dir)

@@ -12,6 +12,7 @@ final class VideoshotPreviewController {
     private(set) var shotInfo: VideoShotInfo?
     private(set) var sheetRevision: Int = 0
 
+    @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var cachedSheets: [Int: CGImage] = [:]
     @ObservationIgnored private var inFlightSheets: Set<Int> = []
     @ObservationIgnored private var fetchTasks: [Int: Task<Void, Never>] = [:]
@@ -30,6 +31,7 @@ final class VideoshotPreviewController {
     }
 
     func reset() {
+        generation &+= 1
         for task in fetchTasks.values {
             task.cancel()
         }
@@ -131,12 +133,14 @@ final class VideoshotPreviewController {
             return
         }
 
+        let gen = generation
         inFlightSheets.insert(index)
         fetchTasks[index] = Task { [weak self] in
             defer {
                 Task { @MainActor [weak self] in
-                    self?.inFlightSheets.remove(index)
-                    self?.fetchTasks[index] = nil
+                    guard let self, self.generation == gen else { return }
+                    self.inFlightSheets.remove(index)
+                    self.fetchTasks[index] = nil
                 }
             }
 
@@ -156,7 +160,7 @@ final class VideoshotPreviewController {
                 }
 
                 await MainActor.run { [weak self] in
-                    guard let self, self.shotInfo?.images.indices.contains(index) == true else { return }
+                    guard let self, self.generation == gen, self.shotInfo?.images.indices.contains(index) == true else { return }
                     self.cachedSheets[index] = cgImage
                     self.sheetRevision &+= 1
                 }
