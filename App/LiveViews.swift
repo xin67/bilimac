@@ -37,10 +37,13 @@ final class LiveFeedViewModel {
     var errorMessage: String?
     private var requestGeneration = 0
 
+    private static let cacheTTL: TimeInterval = 300
+
     private struct CachedLivePage {
         var rooms: [LiveRoomCard]
         var sortTags: [LiveSortTag]
         var page: Int
+        var cachedAt: Date = Date()
     }
     private var cachedPages: [String: CachedLivePage] = [:]
 
@@ -79,7 +82,8 @@ final class LiveFeedViewModel {
             await loadAreasIfNeeded()
         }
         let key = cacheKey(mode: mode, area: selectedArea, sortType: selectedSortType)
-        if let cached = cachedPages[key] {
+        if let cached = cachedPages[key],
+           Date().timeIntervalSince(cached.cachedAt) < Self.cacheTTL {
             requestGeneration += 1
             isLoading = false
             isLoadingMore = false
@@ -783,8 +787,6 @@ private struct LiveAllAreasSheetView: View {
 }
 
 private struct LiveRoomCardView: View, Equatable {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
     let room: LiveRoomCard
 
     nonisolated static func == (lhs: LiveRoomCardView, rhs: LiveRoomCardView) -> Bool {
@@ -801,21 +803,7 @@ private struct LiveRoomCardView: View, Equatable {
                             urlString: room.cover,
                             placeholderSymbol: "dot.radiowaves.left.and.right"
                         )
-                        .scaleEffect(isHovered && !reduceMotion ? 1.035 : 1.0)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isHovered)
-                    }
-                    .overlay {
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isHovered ? 0.20 : 0.0),
-                                Color.white.opacity(isHovered ? 0.06 : 0.0),
-                                Color.clear,
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
-                        .allowsHitTesting(false)
+                        .biliCoverHoverEffect(cornerRadius: BiliRadius.thumb)
                     }
                     .clipped()
 
@@ -841,17 +829,9 @@ private struct LiveRoomCardView: View, Equatable {
                         .foregroundStyle(.white)
                 }
                 .padding(8)
+                .allowsHitTesting(false)
             }
             .biliConcentricClip(fallbackRadius: BiliRadius.thumb)
-            .overlay {
-                RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous)
-                    .strokeBorder(
-                        Color.white.opacity(isHovered ? 0.24 : 0.0),
-                        lineWidth: 0.8
-                    )
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
-                    .allowsHitTesting(false)
-            }
 
             Text(room.title)
                 .biliFont(.cardTitle)
@@ -868,13 +848,8 @@ private struct LiveRoomCardView: View, Equatable {
             }
         }
         .padding(6)
-        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: isHovered)
-        .contentShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
-        .onHover { hovering in
-            if isHovered != hovering {
-                isHovered = hovering
-            }
-        }
+        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
+        .biliCardHoverHighlight(cornerRadius: BiliRadius.card)
     }
 }
 

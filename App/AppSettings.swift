@@ -236,6 +236,7 @@ final class AppSettings {
         static let defaultPlaybackRate = "bilimac.pref.defaultPlaybackRate"
         static let superResolutionMode = "bilimac.pref.superResolutionMode"
         static let playRepeatMode = "bilimac.pref.playRepeatMode"
+        static let pgcAutoSkipOpEd = "bilimac.pref.pgcAutoSkipOpEd"
         static let skipIntroSeconds = "bilimac.pref.skipIntroSeconds"
         static let skipOutroSeconds = "bilimac.pref.skipOutroSeconds"
         static let skipIntroOutroOnlyForBangumi = "bilimac.pref.skipIntroOutroOnlyForBangumi"
@@ -344,6 +345,7 @@ final class AppSettings {
 
     static let supportedRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
     static let qualityPresets: [(qn: Int, label: String)] = [
+        (129, "HDR Vivid"),
         (127, "8K 超高清"),
         (126, "杜比视界"),
         (125, "HDR 真彩"),
@@ -462,6 +464,9 @@ final class AppSettings {
     }
     var playRepeatMode: PlayRepeatMode {
         didSet { defaults.set(playRepeatMode.rawValue, forKey: Keys.playRepeatMode) }
+    }
+    var pgcAutoSkipOpEd: Bool {
+        didSet { defaults.set(pgcAutoSkipOpEd, forKey: Keys.pgcAutoSkipOpEd) }
     }
     var skipIntroSeconds: Int {
         didSet { defaults.set(max(0, skipIntroSeconds), forKey: Keys.skipIntroSeconds) }
@@ -862,6 +867,7 @@ final class AppSettings {
         self.defaultPlaybackRate = storedRate > 0 ? storedRate : 1.0
         self.superResolutionMode = SuperResolutionMode(rawValue: defaults.string(forKey: Keys.superResolutionMode) ?? "") ?? .disabled
         self.playRepeatMode = PlayRepeatMode(rawValue: defaults.string(forKey: Keys.playRepeatMode) ?? "") ?? .pause
+        self.pgcAutoSkipOpEd = defaults.object(forKey: Keys.pgcAutoSkipOpEd) as? Bool ?? true
         self.skipIntroSeconds = max(0, defaults.integer(forKey: Keys.skipIntroSeconds))
         self.skipOutroSeconds = max(0, defaults.integer(forKey: Keys.skipOutroSeconds))
         self.skipIntroOutroOnlyForBangumi = defaults.object(forKey: Keys.skipIntroOutroOnlyForBangumi) as? Bool ?? true
@@ -1127,6 +1133,7 @@ final class AppSettings {
         let preferredAudioQuality: String
         let autoResumePlayback: Bool
         let reportPlaybackHistory: Bool
+        let pgcAutoSkipOpEd: Bool?
         let danmakuEnabled: Bool
         let danmakuOpacity: Double
         let danmakuFontScale: Double
@@ -1152,6 +1159,7 @@ final class AppSettings {
             preferredAudioQuality: preferredAudioQuality.rawValue,
             autoResumePlayback: autoResumePlayback,
             reportPlaybackHistory: reportPlaybackHistory,
+            pgcAutoSkipOpEd: pgcAutoSkipOpEd,
             danmakuEnabled: danmakuEnabled,
             danmakuOpacity: danmakuOpacity,
             danmakuFontScale: danmakuFontScale,
@@ -1193,6 +1201,9 @@ final class AppSettings {
         }
         autoResumePlayback = snapshot.autoResumePlayback
         reportPlaybackHistory = snapshot.reportPlaybackHistory
+        if let autoSkipOpEd = snapshot.pgcAutoSkipOpEd {
+            pgcAutoSkipOpEd = autoSkipOpEd
+        }
         danmakuEnabled = snapshot.danmakuEnabled
         danmakuOpacity = min(1.0, max(0.2, snapshot.danmakuOpacity))
         danmakuFontScale = min(1.5, max(0.7, snapshot.danmakuFontScale))

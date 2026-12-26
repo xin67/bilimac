@@ -1402,8 +1402,6 @@ struct DynamicItemCardView: View {
 }
 
 private struct DynamicLiveCardView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
     let room: LiveRoomCard
 
     var body: some View {
@@ -1417,8 +1415,7 @@ private struct DynamicLiveCardView: View {
                             contentMode: .fill,
                             placeholderSymbol: "dot.radiowaves.left.and.right"
                         )
-                        .scaleEffect(isHovered && !reduceMotion ? 1.03 : 1.0)
-                        .animation(.easeOut(duration: 0.18), value: isHovered)
+                        .biliCoverHoverEffect(cornerRadius: BiliRadius.thumb)
                     }
                     .clipped()
 
@@ -1456,6 +1453,7 @@ private struct DynamicLiveCardView: View {
                     }
                 }
                 .padding(8)
+                .allowsHitTesting(false)
             }
             .clipShape(RoundedRectangle(cornerRadius: BiliRadius.thumb, style: .continuous))
 
@@ -1464,7 +1462,6 @@ private struct DynamicLiveCardView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(2)
         }
-        .onHover { isHovered = $0 }
     }
 }
 

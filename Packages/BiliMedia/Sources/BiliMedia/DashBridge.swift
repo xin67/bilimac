@@ -11,9 +11,95 @@ public protocol MediaByteFetching: Sendable {
     ) async throws -> Data
 }
 
+/// Packet-level bounded `URLSessionDataDelegate` that aborts oversized responses
+/// during download (on `expectedContentLength` or cumulative chunk size) without
+/// per-byte async iteration overhead.
+private final class BoundedURLSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private final class TaskBox: @unchecked Sendable {
+        let maxBytes: Int
+        var response: URLResponse?
+        var buffer = Data()
+        var exceededLimit = false
+        var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+
+        init(maxBytes: Int, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+            self.maxBytes = maxBytes
+            self.continuation = continuation
+        }
+    }
+
+    private let boxes = OSAllocatedUnfairLock<[Int: TaskBox]>(initialState: [:])
+
+    func register(task: URLSessionDataTask, maxBytes: Int, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+        boxes.withLock { $0[task.taskIdentifier] = TaskBox(maxBytes: maxBytes, continuation: continuation) }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let shouldCancel = boxes.withLock { map -> Bool in
+            guard let box = map[dataTask.taskIdentifier] else { return false }
+            box.response = response
+            if response.expectedContentLength > Int64(box.maxBytes) {
+                box.exceededLimit = true
+                return true
+            }
+            if response.expectedContentLength > 0 {
+                box.buffer.reserveCapacity(min(Int(response.expectedContentLength), box.maxBytes))
+            }
+            return false
+        }
+        completionHandler(shouldCancel ? .cancel : .allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let shouldCancel = boxes.withLock { map -> Bool in
+            guard let box = map[dataTask.taskIdentifier] else { return false }
+            if box.buffer.count + data.count > box.maxBytes {
+                box.exceededLimit = true
+                box.buffer.removeAll(keepingCapacity: false)
+                return true
+            }
+            box.buffer.append(data)
+            return false
+        }
+        if shouldCancel {
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let result: (CheckedContinuation<(Data, URLResponse), Error>?, Result<(Data, URLResponse), Error>) = boxes.withLock { map in
+            guard let box = map.removeValue(forKey: task.taskIdentifier) else {
+                return (nil, .failure(CancellationError()))
+            }
+            let cont = box.continuation
+            box.continuation = nil
+            if box.exceededLimit {
+                return (cont, .failure(BiliMediaError.upstreamFailed("Upstream response exceeded \(box.maxBytes) byte cap")))
+            }
+            if let error {
+                if (error as NSError).code == NSURLErrorCancelled {
+                    return (cont, .failure(CancellationError()))
+                }
+                return (cont, .failure(error))
+            }
+            guard let response = box.response ?? task.response else {
+                return (cont, .failure(BiliMediaError.upstreamFailed("Missing URLResponse from upstream")))
+            }
+            return (cont, .success((box.buffer, response)))
+        }
+        result.0?.resume(with: result.1)
+    }
+}
+
 public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
     private static let maxSingleFetchBytes = 24 * 1024 * 1024
     private let session: URLSession
+    private let sessionDelegate: BoundedURLSessionDelegate
     /// Tracks the last CDN host that succeeded quickly so subsequent segments try it first.
     private let stickyFastHost = OSAllocatedUnfairLock<String?>(initialState: nil)
 
@@ -25,7 +111,25 @@ public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
         config.timeoutIntervalForRequest = 12.0
         config.timeoutIntervalForResource = 30.0
         config.waitsForConnectivity = false
-        self.session = URLSession(configuration: config)
+        let delegate = BoundedURLSessionDelegate()
+        self.sessionDelegate = delegate
+        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+
+    deinit {
+        session.invalidateAndCancel()
+    }
+
+    private func fetchBoundedData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let task = session.dataTask(with: request)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                sessionDelegate.register(task: task, maxBytes: Self.maxSingleFetchBytes, continuation: continuation)
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     public func fetch(
@@ -66,7 +170,7 @@ public final class URLSessionMediaByteFetcher: MediaByteFetching, Sendable {
             request.setValue("keep-alive", forHTTPHeaderField: "Connection")
 
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await fetchBoundedData(for: request)
                 guard let http = response as? HTTPURLResponse else {
                     lastError = BiliMediaError.upstreamFailed("Non-HTTP response from \(url.host ?? "upstream")")
                     continue

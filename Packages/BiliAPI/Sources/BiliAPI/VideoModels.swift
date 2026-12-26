@@ -493,6 +493,28 @@ public struct PlaySupportFormat: Sendable, Equatable {
     }
 }
 
+public struct PgcClipSegment: Sendable, Codable, Equatable, Hashable {
+    public let start: Double
+    public let end: Double
+    public let clipType: String
+    public let toastText: String
+
+    public var isIntro: Bool {
+        clipType == "CLIP_TYPE_OP"
+    }
+
+    public var isOutro: Bool {
+        clipType == "CLIP_TYPE_ED"
+    }
+
+    public init(start: Double, end: Double, clipType: String, toastText: String = "") {
+        self.start = start
+        self.end = end
+        self.clipType = clipType
+        self.toastText = toastText
+    }
+}
+
 public struct PlayStreamInfo: Sendable, Equatable {
     public let quality: Int
     public let acceptQuality: [Int]
@@ -501,6 +523,7 @@ public struct PlayStreamInfo: Sendable, Equatable {
     public let dash: DashInfo?
     public let durl: [DurlStream]
     public let lastPlayTimeMs: Int64
+    public let clipInfoList: [PgcClipSegment]
 
     public init(
         quality: Int,
@@ -509,7 +532,8 @@ public struct PlayStreamInfo: Sendable, Equatable {
         supportFormats: [PlaySupportFormat] = [],
         dash: DashInfo?,
         durl: [DurlStream] = [],
-        lastPlayTimeMs: Int64 = 0
+        lastPlayTimeMs: Int64 = 0,
+        clipInfoList: [PgcClipSegment] = []
     ) {
         self.quality = quality
         self.acceptQuality = acceptQuality
@@ -518,6 +542,7 @@ public struct PlayStreamInfo: Sendable, Equatable {
         self.dash = dash
         self.durl = durl
         self.lastPlayTimeMs = lastPlayTimeMs
+        self.clipInfoList = clipInfoList
     }
 }
 

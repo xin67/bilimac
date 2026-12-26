@@ -279,6 +279,51 @@ private struct PlayURLPayload: Decodable, Sendable {
         }
     }
 
+    struct ClipInfoPayload: Decodable, Sendable {
+        let start: Double?
+        let end: Double?
+        let clipType: String?
+        let toastText: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case start
+            case end
+            case clipType
+            case clip_type
+            case toastText
+            case toast_text
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.start = try container.decodeIfPresent(Double.self, forKey: .start)
+            self.end = try container.decodeIfPresent(Double.self, forKey: .end)
+            if let rawType = try container.decodeIfPresent(String.self, forKey: .clipType) {
+                self.clipType = rawType
+            } else {
+                self.clipType = try container.decodeIfPresent(String.self, forKey: .clip_type)
+            }
+            if let rawToast = try container.decodeIfPresent(String.self, forKey: .toastText) {
+                self.toastText = rawToast
+            } else {
+                self.toastText = try container.decodeIfPresent(String.self, forKey: .toast_text)
+            }
+        }
+
+        func toModel() -> PgcClipSegment? {
+            guard let start, let end, end > start + 0.5,
+                  let rawType = clipType, !rawType.isEmpty else {
+                return nil
+            }
+            return PgcClipSegment(
+                start: max(0, start),
+                end: end,
+                clipType: rawType,
+                toastText: toastText ?? ""
+            )
+        }
+    }
+
     let quality: Int?
     let acceptQuality: [Int]?
     let acceptDescription: [String]?
@@ -286,6 +331,7 @@ private struct PlayURLPayload: Decodable, Sendable {
     let dash: DashPayload?
     let durl: [DurlPayload]?
     let lastPlayTime: Int64?
+    let clipInfoList: [ClipInfoPayload]?
 
     private enum CodingKeys: String, CodingKey {
         case quality
@@ -295,9 +341,14 @@ private struct PlayURLPayload: Decodable, Sendable {
         case dash
         case durl
         case lastPlayTime = "last_play_time"
+        case clipInfoList = "clip_info_list"
     }
 
-    func toPlayStreamInfo(fallbackQN: Int, overrideLastPlayTimeMs: Int64? = nil) -> PlayStreamInfo {
+    func toPlayStreamInfo(
+        fallbackQN: Int,
+        overrideLastPlayTimeMs: Int64? = nil,
+        overrideClipInfoList: [PgcClipSegment]? = nil
+    ) -> PlayStreamInfo {
         let dashInfo = dash.map { rawDash -> DashInfo in
             var mergedAudio = (rawDash.audio ?? []).map { $0.toModel() }
             var seenKeys = Set(mergedAudio.map { "\($0.id)|\($0.baseURL)" })
@@ -338,6 +389,7 @@ private struct PlayURLPayload: Decodable, Sendable {
         }
 
         let resolvedLastPlayTime = overrideLastPlayTimeMs ?? lastPlayTime ?? 0
+        let resolvedClips = overrideClipInfoList ?? (clipInfoList ?? []).compactMap { $0.toModel() }
         return PlayStreamInfo(
             quality: quality ?? fallbackQN,
             acceptQuality: acceptQuality ?? [],
@@ -345,7 +397,8 @@ private struct PlayURLPayload: Decodable, Sendable {
             supportFormats: (supportFormats ?? []).compactMap { $0.toModel() },
             dash: dashInfo,
             durl: durlStreams,
-            lastPlayTimeMs: max(0, resolvedLastPlayTime)
+            lastPlayTimeMs: max(0, resolvedLastPlayTime),
+            clipInfoList: resolvedClips
         )
     }
 }
@@ -373,15 +426,42 @@ private struct PgcPlayURLV2Envelope: Decodable, Sendable {
         }
     }
 
+    struct BusinessInfo: Decodable, Sendable {
+        let clipInfoList: [PlayURLPayload.ClipInfoPayload]?
+
+        private enum CodingKeys: String, CodingKey {
+            case clipInfoList = "clip_info_list"
+        }
+    }
+
     struct DataBody: Decodable, Sendable {
         let videoInfo: PlayURLPayload?
         let arc: ArcInfo?
         let watchProgress: WatchProgressInfo?
+        let playViewBusinessInfo: BusinessInfo?
+        let clipInfoList: [PlayURLPayload.ClipInfoPayload]?
 
         private enum CodingKeys: String, CodingKey {
             case videoInfo = "video_info"
             case arc
             case watchProgress = "watch_progress"
+            case playViewBusinessInfo = "play_view_business_info"
+            case clipInfoList = "clip_info_list"
+        }
+
+        var resolvedClipInfoList: [PgcClipSegment] {
+            let candidates: [[PlayURLPayload.ClipInfoPayload]?] = [
+                playViewBusinessInfo?.clipInfoList,
+                clipInfoList,
+                videoInfo?.clipInfoList,
+            ]
+            for list in candidates {
+                let parsed = (list ?? []).compactMap { $0.toModel() }
+                if !parsed.isEmpty {
+                    return parsed
+                }
+            }
+            return []
         }
     }
 
@@ -410,9 +490,11 @@ private struct PgcPlayURLV1Envelope: Decodable, Sendable {
 
     struct BusinessInfo: Decodable, Sendable {
         let userStatus: UserStatusInfo?
+        let clipInfoList: [PlayURLPayload.ClipInfoPayload]?
 
         private enum CodingKeys: String, CodingKey {
             case userStatus = "user_status"
+            case clipInfoList = "clip_info_list"
         }
     }
 
@@ -426,6 +508,7 @@ private struct PgcPlayURLV1Envelope: Decodable, Sendable {
         let durl: [PlayURLPayload.DurlPayload]?
         let lastPlayTime: Int64?
         let playViewBusinessInfo: BusinessInfo?
+        let clipInfoList: [PlayURLPayload.ClipInfoPayload]?
 
         private enum CodingKeys: String, CodingKey {
             case videoInfo = "video_info"
@@ -437,10 +520,26 @@ private struct PgcPlayURLV1Envelope: Decodable, Sendable {
             case durl
             case lastPlayTime = "last_play_time"
             case playViewBusinessInfo = "play_view_business_info"
+            case clipInfoList = "clip_info_list"
         }
 
         var resolvedLastPlayTimeMs: Int64 {
             playViewBusinessInfo?.userStatus?.watchProgress?.currentWatchProgress ?? lastPlayTime ?? 0
+        }
+
+        var resolvedClipInfoList: [PgcClipSegment] {
+            let candidates: [[PlayURLPayload.ClipInfoPayload]?] = [
+                playViewBusinessInfo?.clipInfoList,
+                clipInfoList,
+                videoInfo?.clipInfoList,
+            ]
+            for list in candidates {
+                let parsed = (list ?? []).compactMap { $0.toModel() }
+                if !parsed.isEmpty {
+                    return parsed
+                }
+            }
+            return []
         }
 
         var resolvedPayload: PlayURLPayload? {
@@ -453,7 +552,8 @@ private struct PgcPlayURLV1Envelope: Decodable, Sendable {
                     supportFormats: supportFormats,
                     dash: dash,
                     durl: durl,
-                    lastPlayTime: lastPlayTime
+                    lastPlayTime: lastPlayTime,
+                    clipInfoList: clipInfoList
                 )
             }
             return nil
@@ -729,7 +829,8 @@ public struct VideoService: Sendable {
                (videoInfo.dash?.video?.isEmpty == false || videoInfo.durl?.isEmpty == false) {
                 return videoInfo.toPlayStreamInfo(
                     fallbackQN: qn,
-                    overrideLastPlayTimeMs: body?.watchProgress?.resolvedMs
+                    overrideLastPlayTimeMs: body?.watchProgress?.resolvedMs,
+                    overrideClipInfoList: body?.resolvedClipInfoList
                 )
             }
         }
@@ -771,7 +872,8 @@ public struct VideoService: Sendable {
         }
         return resolved.toPlayStreamInfo(
             fallbackQN: qn,
-            overrideLastPlayTimeMs: v1Envelope.result?.resolvedLastPlayTimeMs
+            overrideLastPlayTimeMs: v1Envelope.result?.resolvedLastPlayTimeMs,
+            overrideClipInfoList: v1Envelope.result?.resolvedClipInfoList
         )
     }
 

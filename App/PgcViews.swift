@@ -29,10 +29,13 @@ final class PgcFeedViewModel {
     var errorMessage: String?
     private var requestGeneration = 0
 
+    private static let cacheTTL: TimeInterval = 300
+
     private struct CachedPgcPage {
         var items: [PgcCardItem]
         var page: Int
         var hasMore: Bool
+        var cachedAt: Date = Date()
     }
     private var cachedPages: [String: CachedPgcPage] = [:]
 
@@ -56,7 +59,8 @@ final class PgcFeedViewModel {
 
     func switchSelection(userMid: Int64?) async {
         let key = cacheKey(mode: mode, seasonType: selectedSeasonType, userMid: userMid)
-        if let cached = cachedPages[key] {
+        if let cached = cachedPages[key],
+           Date().timeIntervalSince(cached.cachedAt) < Self.cacheTTL {
             requestGeneration += 1
             isLoading = false
             isLoadingMore = false
@@ -348,8 +352,6 @@ func pgcBadgeBackgroundColor(for badge: String) -> Color {
 }
 
 struct PgcCardView: View, Equatable {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
     let item: PgcCardItem
 
     nonisolated static func == (lhs: PgcCardView, rhs: PgcCardView) -> Bool {
@@ -364,33 +366,10 @@ struct PgcCardView: View, Equatable {
                     .frame(maxWidth: .infinity)
                     .overlay {
                         BiliCachedImage(urlString: item.cover)
-                            .scaleEffect(isHovered && !reduceMotion ? 1.035 : 1.0)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isHovered)
-                    }
-                    .overlay {
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isHovered ? 0.20 : 0.0),
-                                Color.white.opacity(isHovered ? 0.06 : 0.0),
-                                Color.clear,
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
-                        .allowsHitTesting(false)
+                            .biliCoverHoverEffect(cornerRadius: BiliRadius.cardInner)
                     }
                     .clipped()
                     .biliConcentricClip(fallbackRadius: BiliRadius.cardInner)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: BiliRadius.cardInner, style: .continuous)
-                            .strokeBorder(
-                                Color.white.opacity(isHovered ? 0.24 : 0.0),
-                                lineWidth: 0.8
-                            )
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isHovered)
-                            .allowsHitTesting(false)
-                    }
 
                 if !item.badge.isEmpty {
                     Text(item.badge)
@@ -400,6 +379,7 @@ struct PgcCardView: View, Equatable {
                         .padding(.vertical, 3)
                         .background(pgcBadgeBackgroundColor(for: item.badge), in: Capsule())
                         .padding(6)
+                        .allowsHitTesting(false)
                 }
             }
 
@@ -427,13 +407,8 @@ struct PgcCardView: View, Equatable {
         }
         .padding(6)
         .frame(maxHeight: .infinity, alignment: .top)
-        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: isHovered)
-        .contentShape(RoundedRectangle(cornerRadius: BiliRadius.card, style: .continuous))
-        .onHover { hovering in
-            if isHovered != hovering {
-                isHovered = hovering
-            }
-        }
+        .biliCardSurface(cornerRadius: BiliRadius.card, isHovered: false)
+        .biliCardHoverHighlight(cornerRadius: BiliRadius.card)
     }
 }
 
@@ -526,22 +501,17 @@ final class PgcSeasonDetailViewModel {
             followStatus = fetched.followStatus
 
             let localSeasonMem = PlaybackMemoryStore.shared.pgcMemory(forSeasonId: fetched.seasonId)
-            let nowTs = Date().timeIntervalSince1970
             let resolvedTargetEpId: Int64? = {
                 if let explicitEpId, explicitEpId > 0 {
                     return explicitEpId
                 }
                 if let local = localSeasonMem, local.epId > 0 {
-                    // Prefer local record when server has no history yet, or when local was updated
-                    // within the last 2 minutes (before Bilibili's server cache reflects the heartbeat).
-                    if fetched.lastEpId <= 0 || (nowTs - local.updatedAt) < 120 {
-                        return local.epId
-                    }
+                    return local.epId
                 }
                 if fetched.lastEpId > 0 {
                     return fetched.lastEpId
                 }
-                return localSeasonMem?.epId
+                return nil
             }()
 
             let initial = fetched.findInitialEpisode(preferredEpId: resolvedTargetEpId)
@@ -556,18 +526,15 @@ final class PgcSeasonDetailViewModel {
             if let ep = initial.episode {
                 var resumeTime: Double = 0
                 if playerViewModel.settings.autoResumePlayback {
-                    if ep.epId == fetched.lastEpId && fetched.lastTime >= 5 {
-                        resumeTime = Double(fetched.lastTime)
-                    }
                     if let local = localSeasonMem,
                        local.epId == ep.epId,
-                       local.timeSeconds >= 5,
-                       (resumeTime < 5 || (nowTs - local.updatedAt) < 120) {
+                       local.timeSeconds >= 5 {
                         resumeTime = local.timeSeconds
-                    } else if resumeTime < 5,
-                              let cidMem = PlaybackMemoryStore.shared.progress(forCid: ep.cid),
+                    } else if let cidMem = PlaybackMemoryStore.shared.progress(forCid: ep.cid),
                               cidMem.timeSeconds >= 5 {
                         resumeTime = cidMem.timeSeconds
+                    } else if ep.epId == fetched.lastEpId && fetched.lastTime >= 5 {
+                        resumeTime = Double(fetched.lastTime)
                     }
                     let maxValid = Double(max(0, ep.durationSeconds - 5))
                     if maxValid > 0 && resumeTime >= maxValid {
@@ -1289,33 +1256,52 @@ struct PgcSeasonDetailView: View {
 
     /// Series / Seasons switcher with native Liquid Glass capsules
     private func pgcSeasonsStrip(seasons: [PgcSeasonBrief]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            BiliGlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(seasons) { season in
-                        let isSelected = season.seasonId == viewModel.detail?.seasonId
-                        Button {
-                            Task { await viewModel.switchSeason(season) }
-                        } label: {
-                            Text(season.seasonTitle)
-                                .biliFont(.controlLabel)
-                                .fontWeight(isSelected ? .semibold : .regular)
-                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 6)
-                                .biliGlass(
-                                    .regular,
-                                    in: Capsule(),
-                                    interactive: true,
-                                    tint: isSelected ? Color.accentColor.opacity(0.35) : nil
-                                )
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                BiliGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(seasons) { season in
+                            let isSelected = season.seasonId == viewModel.detail?.seasonId
+                            Button {
+                                Task { await viewModel.switchSeason(season) }
+                            } label: {
+                                Text(season.seasonTitle)
+                                    .biliFont(.controlLabel)
+                                    .fontWeight(isSelected ? .semibold : .regular)
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 6)
+                                    .biliGlass(
+                                        .regular,
+                                        in: Capsule(),
+                                        interactive: true,
+                                        tint: isSelected ? Color.accentColor.opacity(0.35) : nil
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .id(season.seasonId)
                         }
-                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            }
+            .onAppear {
+                if let activeSeasonId = viewModel.detail?.seasonId {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(activeSeasonId, anchor: .center)
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .onChange(of: viewModel.detail?.seasonId) { _, newId in
+                if let newId {
+                    DispatchQueue.main.async {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                            proxy.scrollTo(newId, anchor: .center)
+                        }
+                    }
+                }
+            }
         }
         .biliCardSurface(cornerRadius: BiliRadius.card)
     }
@@ -1388,6 +1374,32 @@ struct PgcSeasonDetailView: View {
         let showSourceSwitcher = (!mainEpisodes.isEmpty && !sections.isEmpty) || sections.count > 1
 
         return ScrollViewReader { proxy in
+            let scrollToCurrentOrFirst: (Bool) -> Void = { animated in
+                let list = viewModel.activePlaylistEpisodes
+                if let activeId = viewModel.currentEpisode?.epId,
+                   list.contains(where: { $0.epId == activeId }) {
+                    DispatchQueue.main.async {
+                        if animated {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                proxy.scrollTo(activeId, anchor: .center)
+                            }
+                        } else {
+                            proxy.scrollTo(activeId, anchor: .center)
+                        }
+                    }
+                } else if let firstId = list.first?.epId {
+                    DispatchQueue.main.async {
+                        if animated {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                                proxy.scrollTo(firstId, anchor: .top)
+                            }
+                        } else {
+                            proxy.scrollTo(firstId, anchor: .top)
+                        }
+                    }
+                }
+            }
+
             Group {
                 if viewModel.isLoading && episodes.isEmpty {
                     VStack(spacing: BiliSpacing.sm) {
@@ -1413,38 +1425,22 @@ struct PgcSeasonDetailView: View {
                     .scrollIndicators(.hidden)
                     .biliScrollEdgeEffect(.soft, for: .all)
                     .onAppear {
-                        if let firstId = episodes.first?.epId {
-                            DispatchQueue.main.async {
-                                proxy.scrollTo(firstId, anchor: .top)
-                            }
-                        }
+                        scrollToCurrentOrFirst(false)
+                    }
+                    .onChange(of: episodes.count) { _, _ in
+                        scrollToCurrentOrFirst(false)
+                    }
+                    .onChange(of: viewModel.currentEpisode?.epId) { _, _ in
+                        scrollToCurrentOrFirst(true)
                     }
                     .onChange(of: viewModel.isReverseOrder) { _, _ in
-                        if let firstId = viewModel.activePlaylistEpisodes.first?.epId {
-                            DispatchQueue.main.async {
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                    proxy.scrollTo(firstId, anchor: .top)
-                                }
-                            }
-                        }
+                        scrollToCurrentOrFirst(true)
                     }
                     .onChange(of: viewModel.isPlayingFromSection) { _, _ in
-                        if let firstId = viewModel.activePlaylistEpisodes.first?.epId {
-                            DispatchQueue.main.async {
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                    proxy.scrollTo(firstId, anchor: .top)
-                                }
-                            }
-                        }
+                        scrollToCurrentOrFirst(true)
                     }
                     .onChange(of: viewModel.activeSectionIndex) { _, _ in
-                        if let firstId = viewModel.activePlaylistEpisodes.first?.epId {
-                            DispatchQueue.main.async {
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                                    proxy.scrollTo(firstId, anchor: .top)
-                                }
-                            }
-                        }
+                        scrollToCurrentOrFirst(true)
                     }
                 }
             }

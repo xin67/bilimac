@@ -186,6 +186,7 @@ final class VideoDetailViewModel {
     var selectedPage: VideoPage?
     var playStreamInfo: PlayStreamInfo?
     var qualityOptions: [QualityOption] = []
+    var preferredQuality: Int
     var selectedQuality: Int
     var selectedCodec: VideoCodecPreference
     var selectedAudioQuality: AudioQualityPreference
@@ -266,6 +267,8 @@ final class VideoDetailViewModel {
     private var rateBeforeSpeedBoost: Float?
 
     var sponsorSegments: [SponsorSegment] = []
+    @ObservationIgnored private var pgcClipSegments: [SponsorSegment] = []
+    @ObservationIgnored private var externalSponsorSegments: [SponsorSegment] = []
     var pendingManualSponsorSegment: SponsorSegment?
     var undoToastSegment: SponsorSegment?
     private var undoRestoreTime: Double?
@@ -462,6 +465,7 @@ final class VideoDetailViewModel {
         self.commentsViewModel = CommentsViewModel(replyService: ReplyService(client: client), settings: settings)
 
         let mpvAvailable = MPVLibraryLoader.isAvailable
+        self.preferredQuality = settings.defaultQuality
         self.selectedQuality = settings.defaultQuality
         self.selectedCodec = settings.preferredCodec
         self.selectedAudioQuality = settings.preferredAudioQuality
@@ -511,7 +515,7 @@ final class VideoDetailViewModel {
                 }
             }
             selectedPage = VideoPage(cid: seedItem.cid, page: 1, part: seedItem.title, duration: seedItem.duration)
-            triggerPlaybackLoad(cid: seedItem.cid, qn: selectedQuality, startTime: earlyResume)
+            triggerPlaybackLoad(cid: seedItem.cid, qn: preferredQuality, startTime: earlyResume)
         }
 
         do {
@@ -566,7 +570,7 @@ final class VideoDetailViewModel {
                 }
                 // Server-side `last_play_time` is returned directly by `fetchPlayURL` (`streamInfo.lastPlayTimeMs`),
                 // eliminating a blocking `/x/player/wbi/v2` RTT before playback starts.
-                triggerPlaybackLoad(cid: initialPage.cid, qn: selectedQuality, startTime: resumeSeconds)
+                triggerPlaybackLoad(cid: initialPage.cid, qn: preferredQuality, startTime: resumeSeconds)
             }
 
             async let relatedFetch: [VideoCardItem] = (try? await videoService.fetchRelated(bvid: fetched.bvid)) ?? []
@@ -625,7 +629,7 @@ final class VideoDetailViewModel {
         if startTime >= 5 {
             showResumeBanner(at: startTime)
         }
-        triggerPlaybackLoad(cid: page.cid, qn: selectedQuality, startTime: startTime)
+        triggerPlaybackLoad(cid: page.cid, qn: preferredQuality, startTime: startTime)
     }
 
     func selectInteractiveChoice(_ option: InteractiveEdgeOption) {
@@ -635,7 +639,7 @@ final class VideoDetailViewModel {
         let page = VideoPage(cid: option.cid, page: 1, part: option.title, duration: 0)
         selectedPage = page
         resumedFromSeconds = nil
-        triggerPlaybackLoad(cid: option.cid, qn: selectedQuality, startTime: 0)
+        triggerPlaybackLoad(cid: option.cid, qn: preferredQuality, startTime: 0)
     }
 
     /// In-place episode switcher for PGC / Bangumi playback without recreating the player engine or view hierarchy.
@@ -707,7 +711,7 @@ final class VideoDetailViewModel {
         }
 
         if newItem.cid > 0 {
-            triggerPlaybackLoad(cid: newItem.cid, qn: selectedQuality, startTime: startSeconds)
+            triggerPlaybackLoad(cid: newItem.cid, qn: preferredQuality, startTime: startSeconds)
         }
 
         async let credsFetch = try? client.router.credentials(for: .main)
@@ -750,10 +754,17 @@ final class VideoDetailViewModel {
         }
     }
 
-    func selectQuality(_ qn: Int) {
-        guard selectedQuality != qn else { return }
+    func selectQuality(_ qn: Int, persist: Bool = true) {
+        let preferenceChanged = persist && preferredQuality != qn
+        guard selectedQuality != qn || preferenceChanged else { return }
         selectedQuality = qn
-        reloadKeepingPosition()
+        if persist {
+            preferredQuality = qn
+            settings.defaultQuality = qn
+        }
+        let cid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
+        let resumeTime = activeEngine.currentTime
+        triggerPlaybackLoad(cid: cid, qn: qn, startTime: resumeTime)
     }
 
     func selectCodec(_ codec: VideoCodecPreference) {
@@ -1094,7 +1105,7 @@ final class VideoDetailViewModel {
         selectedEngineKind = kind
 
         let cid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
-        triggerPlaybackLoad(cid: cid, qn: selectedQuality, startTime: resumeTime)
+        triggerPlaybackLoad(cid: cid, qn: preferredQuality, startTime: resumeTime)
     }
 
     func reloadCurrentStream() {
@@ -1103,7 +1114,7 @@ final class VideoDetailViewModel {
             Task { await loadInitial() }
             return
         }
-        triggerPlaybackLoad(cid: cid, qn: selectedQuality, startTime: activeEngine.currentTime)
+        triggerPlaybackLoad(cid: cid, qn: preferredQuality, startTime: activeEngine.currentTime)
     }
 
     func skipActiveSponsorSegmentManually() async {
@@ -1343,6 +1354,9 @@ final class VideoDetailViewModel {
         playbackLoadTask = nil
         sponsorLoadTask?.cancel()
         sponsorLoadTask = nil
+        pgcClipSegments = []
+        externalSponsorSegments = []
+        sponsorSegments = []
         videoshotLoadTask?.cancel()
         videoshotLoadTask = nil
         initialDanmakuLoadTask?.cancel()
@@ -1385,7 +1399,7 @@ final class VideoDetailViewModel {
     private func reloadKeepingPosition() {
         let cid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
         let resumeTime = activeEngine.currentTime
-        triggerPlaybackLoad(cid: cid, qn: selectedQuality, startTime: resumeTime)
+        triggerPlaybackLoad(cid: cid, qn: preferredQuality, startTime: resumeTime)
     }
 
     private func showResumeBanner(at seconds: Double) {
@@ -1508,60 +1522,8 @@ final class VideoDetailViewModel {
                 activeEngine.pause()
                 return
             }
-            hasHandledPlaybackEnd = true
-            persistCurrentProgressLocally(isCompleted: true)
-            Task { await reportHeartbeatIfEligible(playType: 4, force: true, isCompleted: true) }
-            switch playRepeatMode {
-            case .pause:
-                if reachedSkipOutro {
-                    activeEngine.pause()
-                }
-                onPlaybackCompletedStop?()
-            case .singleLoop:
-                await seek(to: 0)
-                activeEngine.play()
+            if await handlePlaybackEnd(reachedSkipOutro: reachedSkipOutro) {
                 return
-            case .listOrder:
-                if let pages = detail?.pages,
-                   let current = selectedPage,
-                   let idx = pages.firstIndex(where: { $0.cid == current.cid }),
-                   idx + 1 < pages.count {
-                    selectPage(pages[idx + 1])
-                    return
-                } else if let onPlaybackEndedNext {
-                    onPlaybackEndedNext()
-                    return
-                } else if let nextInQueue = PlaybackQueueManager.shared.nextItem(
-                    after: detail?.bvid ?? seedItem.bvid,
-                    aid: detail?.aid ?? seedItem.aid
-                ), let onAutoPlayRelated {
-                    toastCenter.show("即将连播队列下一首：\(nextInQueue.title)", systemImage: "list.bullet.rectangle")
-                    onAutoPlayRelated(nextInQueue)
-                    return
-                } else if let detail,
-                          let season = detail.ugcSeason,
-                          let nextEp = season.nextEpisode(afterBvid: detail.bvid, aid: detail.aid),
-                          let onAutoPlayRelated {
-                    let nextCard = nextEp.toVideoCardItem(fallbackOwner: detail.owner)
-                    PlaybackQueueManager.shared.loadSeason(
-                        season,
-                        fallbackOwner: detail.owner,
-                        currentBvid: nextCard.bvid,
-                        currentAid: nextCard.aid
-                    )
-                    toastCenter.show("即将连播合集下一集：\(nextEp.title)", systemImage: "rectangle.stack.badge.play")
-                    onAutoPlayRelated(nextCard)
-                    return
-                } else {
-                    onPlaybackCompletedStop?()
-                }
-            case .autoNextRelated:
-                if let next = relatedVideos.first, let onAutoPlayRelated {
-                    onAutoPlayRelated(next)
-                    return
-                } else {
-                    onPlaybackCompletedStop?()
-                }
             }
         }
 
@@ -1606,10 +1568,31 @@ final class VideoDetailViewModel {
 
         await ensureDanmakuLoaded(around: currentTime)
 
-        if settings.sponsorBlockEnabled && !sponsorSegments.isEmpty && playing {
+        if settings.pgcAutoSkipOpEd && !pgcClipSegments.isEmpty && playing {
             if let autoMatch = SponsorBlockMatcher.matchSegment(
                 at: currentTime,
-                segments: sponsorSegments,
+                segments: pgcClipSegments,
+                enabledCategories: [.intro, .outro],
+                skippedUUIDs: skippedSponsorUUIDs
+            ) {
+                if autoMatch.category == .outro,
+                   effectiveDuration > 10,
+                   autoMatch.endTime >= effectiveDuration - 2.0 {
+                    skippedSponsorUUIDs.insert(autoMatch.uuid)
+                    pendingManualSponsorSegment = nil
+                    toastCenter.show("已智能跳过片尾", systemImage: "forward.end.fill")
+                    _ = await handlePlaybackEnd(reachedSkipOutro: true)
+                    return
+                }
+                await performSponsorSkip(autoMatch, showUndoToast: settings.sponsorBlockShowToast)
+                return
+            }
+        }
+
+        if settings.sponsorBlockEnabled && !externalSponsorSegments.isEmpty && playing {
+            if let autoMatch = SponsorBlockMatcher.matchSegment(
+                at: currentTime,
+                segments: externalSponsorSegments,
                 enabledCategories: settings.sponsorBlockAutoSkipCategories,
                 skippedUUIDs: skippedSponsorUUIDs
             ) {
@@ -1619,7 +1602,7 @@ final class VideoDetailViewModel {
 
             let nextManual = SponsorBlockMatcher.matchManualSegment(
                 at: currentTime,
-                segments: sponsorSegments,
+                segments: externalSponsorSegments,
                 autoSkipCategories: settings.sponsorBlockAutoSkipCategories,
                 skippedUUIDs: skippedSponsorUUIDs
             )
@@ -1628,6 +1611,69 @@ final class VideoDetailViewModel {
             }
         } else if pendingManualSponsorSegment != nil {
             pendingManualSponsorSegment = nil
+        }
+    }
+
+    @discardableResult
+    private func handlePlaybackEnd(reachedSkipOutro: Bool) async -> Bool {
+        guard !hasHandledPlaybackEnd, !isLoadingStream else { return false }
+        hasHandledPlaybackEnd = true
+        persistCurrentProgressLocally(isCompleted: true)
+        Task { await reportHeartbeatIfEligible(playType: 4, force: true, isCompleted: true) }
+        switch playRepeatMode {
+        case .pause:
+            if reachedSkipOutro {
+                activeEngine.pause()
+            }
+            onPlaybackCompletedStop?()
+            return false
+        case .singleLoop:
+            await seek(to: 0)
+            activeEngine.play()
+            return true
+        case .listOrder:
+            if let pages = detail?.pages,
+               let current = selectedPage,
+               let idx = pages.firstIndex(where: { $0.cid == current.cid }),
+               idx + 1 < pages.count {
+                selectPage(pages[idx + 1])
+                return true
+            } else if let onPlaybackEndedNext {
+                onPlaybackEndedNext()
+                return true
+            } else if let nextInQueue = PlaybackQueueManager.shared.nextItem(
+                after: detail?.bvid ?? seedItem.bvid,
+                aid: detail?.aid ?? seedItem.aid
+            ), let onAutoPlayRelated {
+                toastCenter.show("即将连播队列下一首：\(nextInQueue.title)", systemImage: "list.bullet.rectangle")
+                onAutoPlayRelated(nextInQueue)
+                return true
+            } else if let detail,
+                      let season = detail.ugcSeason,
+                      let nextEp = season.nextEpisode(afterBvid: detail.bvid, aid: detail.aid),
+                      let onAutoPlayRelated {
+                let nextCard = nextEp.toVideoCardItem(fallbackOwner: detail.owner)
+                PlaybackQueueManager.shared.loadSeason(
+                    season,
+                    fallbackOwner: detail.owner,
+                    currentBvid: nextCard.bvid,
+                    currentAid: nextCard.aid
+                )
+                toastCenter.show("即将连播合集下一集：\(nextEp.title)", systemImage: "rectangle.stack.badge.play")
+                onAutoPlayRelated(nextCard)
+                return true
+            } else {
+                onPlaybackCompletedStop?()
+                return false
+            }
+        case .autoNextRelated:
+            if let next = relatedVideos.first, let onAutoPlayRelated {
+                onAutoPlayRelated(next)
+                return true
+            } else {
+                onPlaybackCompletedStop?()
+                return false
+            }
         }
     }
 
@@ -1759,6 +1805,8 @@ final class VideoDetailViewModel {
         danmakuController.reset(to: startTime)
         videoshotController.reset()
 
+        pgcClipSegments = []
+        externalSponsorSegments = []
         sponsorSegments = []
         pendingManualSponsorSegment = nil
         undoToastSegment = nil
@@ -1844,7 +1892,7 @@ final class VideoDetailViewModel {
             let streamInfo = try await videoService.fetchPlayURL(
                 bvid: bvid,
                 cid: cid,
-                qn: qn,
+                qn: max(qn, 129),
                 tryLook: settings.tryLook1080P,
                 epId: seedItem.epId,
                 seasonId: seedItem.seasonId,
@@ -1853,7 +1901,29 @@ final class VideoDetailViewModel {
             guard !Task.isCancelled, playbackLoadGeneration == generation else { return }
 
             playStreamInfo = streamInfo
-            updateQualityOptions(from: streamInfo)
+            updateQualityOptions(from: streamInfo, preferredQN: qn)
+
+            let knownVideoDuration = Double(selectedPage?.duration ?? detail?.duration ?? seedItem.duration)
+            pgcClipSegments = streamInfo.clipInfoList.compactMap { clip -> SponsorSegment? in
+                let category: SponsorSegmentCategory
+                if clip.isIntro {
+                    category = .intro
+                } else if clip.isOutro {
+                    category = .outro
+                } else {
+                    return nil
+                }
+                return SponsorSegment(
+                    uuid: "pgc_clip_\(clip.clipType)_\(Int(clip.start))_\(Int(clip.end))",
+                    category: category,
+                    actionType: .skip,
+                    startTime: clip.start,
+                    endTime: clip.end,
+                    votes: 0,
+                    videoDuration: knownVideoDuration
+                )
+            }
+            rebuildSponsorSegments()
 
             var didAutoSwitchToMPV = false
             if selectedEngineKind == .avplayer,
@@ -1878,11 +1948,18 @@ final class VideoDetailViewModel {
                 if startTime > 0 { return startTime }
                 if settings.autoResumePlayback && streamInfo.lastPlayTimeMs >= 5_000 {
                     let streamResume = Double(streamInfo.lastPlayTimeMs) / 1000.0
-                    let knownDuration = Double(selectedPage?.duration ?? detail?.duration ?? seedItem.duration)
-                    if knownDuration <= 0 || streamResume < knownDuration - 5 {
+                    if knownVideoDuration <= 0 || streamResume < knownVideoDuration - 5 {
                         showResumeBanner(at: streamResume)
                         return streamResume
                     }
+                }
+                if settings.pgcAutoSkipOpEd,
+                   let opClip = pgcClipSegments.first(where: {
+                       $0.category == .intro && $0.startTime <= 2.0 && $0.endTime > $0.startTime + 1.0
+                   }) {
+                    skippedSponsorUUIDs.insert(opClip.uuid)
+                    toastCenter.show("已智能跳过片头", systemImage: "forward.end.fill")
+                    return opClip.endTime
                 }
                 let allowSkipIntroOutro = !settings.skipIntroOutroOnlyForBangumi || seedItem.epId > 0 || pgcType > 0
                 let skipIntro = Double(settings.skipIntroSeconds)
@@ -1987,9 +2064,14 @@ final class VideoDetailViewModel {
         toastCenter.show("空降片段已提交并刷新", systemImage: "checkmark.circle.fill")
     }
 
+    private func rebuildSponsorSegments() {
+        sponsorSegments = (pgcClipSegments + externalSponsorSegments).sorted { $0.startTime < $1.startTime }
+    }
+
     private func loadSponsorSegments(bvid: String, cid: Int64) async {
         guard settings.sponsorBlockEnabled else {
-            sponsorSegments = []
+            externalSponsorSegments = []
+            rebuildSponsorSegments()
             return
         }
         do {
@@ -1999,7 +2081,8 @@ final class VideoDetailViewModel {
                 baseURL: settings.sponsorBlockServer
             )
             guard !Task.isCancelled, selectedPage?.cid == cid || detail?.cid == cid else { return }
-            sponsorSegments = fetched
+            externalSponsorSegments = fetched
+            rebuildSponsorSegments()
         } catch {
             // Silently degrade on SponsorBlock network failure without interrupting playback
         }
@@ -2470,7 +2553,7 @@ final class VideoDetailViewModel {
         }
     }
 
-    private func updateQualityOptions(from info: PlayStreamInfo) {
+    private func updateQualityOptions(from info: PlayStreamInfo, preferredQN: Int) {
         var labelByQN: [Int: String] = [:]
         var orderedQNs: [Int] = []
 
@@ -2515,8 +2598,14 @@ final class VideoDetailViewModel {
         }
 
         qualityOptions = options
-        if !options.contains(where: { $0.qn == selectedQuality }) {
-            selectedQuality = options.first(where: { $0.qn == info.quality })?.qn ?? options[0].qn
+        if info.dash?.video.isEmpty ?? true {
+            if let exact = options.first(where: { $0.qn == preferredQN }) {
+                selectedQuality = exact.qn
+            } else if let bestLower = options.first(where: { $0.qn <= preferredQN }) {
+                selectedQuality = bestLower.qn
+            } else {
+                selectedQuality = options.first(where: { $0.qn == info.quality })?.qn ?? options.last?.qn ?? info.quality
+            }
         }
     }
 
@@ -2557,6 +2646,7 @@ final class VideoDetailViewModel {
             codecPreference: selectedCodec,
             preferAppleHardwareCodec: engineKind == .avplayer
         )
+        selectedQuality = selectedVideo.id
         let selectedAudio = selectAudioStream(
             from: dash.audio,
             preference: selectedAudioQuality,
@@ -3054,7 +3144,7 @@ struct VideoPlayerStageView: View {
 
                         if let fallback = viewModel.fallbackNonHDRQualityOption {
                             Button("切换至 \(fallback.label)") {
-                                viewModel.selectQuality(fallback.qn)
+                                viewModel.selectQuality(fallback.qn, persist: false)
                             }
                             .biliGlassButton(prominent: false)
                             .buttonBorderShape(.capsule)
@@ -3535,7 +3625,7 @@ struct VideoDetailView: View {
                     ownerName: detail.owner.name,
                     coverURL: detail.pic,
                     pages: detail.pages,
-                    preferredQN: viewModel.selectedQuality,
+                    preferredQN: viewModel.preferredQuality,
                     tryLook: viewModel.settings.tryLook1080P,
                     client: viewModel.client
                 )

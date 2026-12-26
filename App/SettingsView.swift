@@ -853,6 +853,8 @@ struct SettingsView: View {
                     }
                 }
 
+                Toggle("番剧智能跳过片头片尾（基于 B 站官方 OP/ED 标记）", isOn: $settings.pgcAutoSkipOpEd)
+
                 Stepper(value: $settings.skipIntroSeconds, in: 0...300, step: 5) {
                     HStack {
                         Text("自动跳过片头")
