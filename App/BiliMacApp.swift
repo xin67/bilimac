@@ -219,6 +219,31 @@ private struct PlaylistPlayerView: View {
     }
 }
 
+extension Notification.Name {
+    static let biliMainWindowWillHide = Notification.Name("com.bilimac.mainWindowWillHide")
+    static let biliAppWillTerminate = Notification.Name("com.bilimac.appWillTerminate")
+}
+
+@MainActor
+final class BiliAppTerminationCoordinator {
+    static let shared = BiliAppTerminationCoordinator()
+    private var pendingFlushes: [@Sendable () async -> Void] = []
+
+    func reset() {
+        pendingFlushes.removeAll()
+    }
+
+    func registerFlush(_ work: @escaping @Sendable () async -> Void) {
+        pendingFlushes.append(work)
+    }
+
+    func takeFlushes() -> [@Sendable () async -> Void] {
+        let current = pendingFlushes
+        pendingFlushes.removeAll()
+        return current
+    }
+}
+
 @MainActor
 final class BiliMacAppDelegate: NSObject, NSApplicationDelegate {
     private var appearanceObservation: NSKeyValueObservation?
@@ -241,6 +266,34 @@ final class BiliMacAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         Self.quitOnCloseWindowEnabled
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        BiliAppTerminationCoordinator.shared.reset()
+        NotificationCenter.default.post(name: .biliAppWillTerminate, object: nil)
+        let flushes = BiliAppTerminationCoordinator.shared.takeFlushes()
+        guard !flushes.isEmpty else {
+            return .terminateNow
+        }
+        Task { @MainActor in
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    await withTaskGroup(of: Void.self) { inner in
+                        for flush in flushes {
+                            inner.addTask { await flush() }
+                        }
+                        await inner.waitForAll()
+                    }
+                }
+                group.addTask {
+                    try? await Task.sleep(for: .milliseconds(450))
+                }
+                _ = await group.next()
+                group.cancelAll()
+            }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -286,6 +339,7 @@ private final class MainWindowDelegateProxy: NSObject, NSWindowDelegate {
             NSApp.terminate(nil)
             return true
         }
+        NotificationCenter.default.post(name: .biliMainWindowWillHide, object: sender)
         sender.orderOut(nil)
         return false
     }

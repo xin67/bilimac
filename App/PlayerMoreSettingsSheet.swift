@@ -587,7 +587,10 @@ struct PlayerSubtitleSettingsSheet: View {
                         }
                     }
 
-                    Toggle("双语字幕显示", isOn: $viewModel.settings.subtitleBilingualEnabled)
+                    Toggle("双语字幕显示", isOn: Binding(
+                        get: { viewModel.settings.subtitleBilingualEnabled },
+                        set: { viewModel.setSubtitleBilingualEnabled($0) }
+                    ))
 
                     if viewModel.settings.subtitleBilingualEnabled && viewModel.subtitleTracks.count > 1 {
                         Picker("第二语言副字幕", selection: Binding(

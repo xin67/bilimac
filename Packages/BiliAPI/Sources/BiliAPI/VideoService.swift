@@ -1052,7 +1052,7 @@ public struct VideoService: Sendable {
     }
 
     public func fetchPlaybackProgress(bvid: String, cid: Int64) async throws -> VideoPlaybackProgress {
-        guard (try? await client.router.hasLoggedInCredentials(for: .main)) == true else {
+        guard (try? await client.router.hasLoggedInCredentials(for: .heartbeat)) == true else {
             return VideoPlaybackProgress()
         }
 
@@ -1077,7 +1077,7 @@ public struct VideoService: Sendable {
                 SignedQueryItem(name: "bvid", value: bvid),
                 SignedQueryItem(name: "cid", value: String(cid)),
             ],
-            role: .main,
+            role: .heartbeat,
             signing: .wbi
         )
 
@@ -1109,7 +1109,6 @@ public struct VideoService: Sendable {
 
         let isPgc = epId > 0 || seasonId > 0
         let videoType = isPgc ? 4 : 3
-        let subType = isPgc ? pgcType : 0
         let reportedPlayedTime = playedTime < 0 ? -1 : playedTime
         let reportedRealtime = max(0, playedTime)
 
@@ -1128,7 +1127,9 @@ public struct VideoService: Sendable {
             fields.append("sid=\(seasonId)")
         }
         fields.append("type=\(videoType)")
-        fields.append("sub_type=\(subType)")
+        if isPgc && pgcType > 0 {
+            fields.append("sub_type=\(pgcType)")
+        }
         fields.append("played_time=\(reportedPlayedTime)")
         fields.append("realtime=\(reportedRealtime)")
         fields.append("play_type=\(playType)")
@@ -1159,6 +1160,34 @@ public struct VideoService: Sendable {
             signing: .none
         )
 
+        guard envelope.code == 0 else {
+            throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
+        }
+    }
+
+    public func reportHistory(aid: Int64, type: Int) async throws {
+        guard aid > 0 else { return }
+        guard let creds = try await client.router.resolvedCredentials(for: .heartbeat),
+              creds.isLoggedIn,
+              !creds.csrf.isEmpty else {
+            return
+        }
+        guard let url = URL(string: "\(BiliHost.api)/x/v2/history/report") else {
+            throw BiliAPIError.invalidURL
+        }
+        let formBody = "aid=\(aid)&type=\(type)&csrf=\(BiliCrypto.rfc3986Encode(creds.csrf))"
+        let envelope: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
+            url: url,
+            method: .post,
+            headers: [
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Origin": BiliHost.web,
+                "Referer": "\(BiliHost.web)/",
+            ],
+            body: Data(formBody.utf8),
+            role: .heartbeat,
+            signing: .none
+        )
         guard envelope.code == 0 else {
             throw BiliAPIError.apiError(code: envelope.code, message: envelope.message)
         }

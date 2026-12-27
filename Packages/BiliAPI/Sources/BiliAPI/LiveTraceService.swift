@@ -63,8 +63,15 @@ public struct LiveTraceService: Sendable {
             throw BiliAPIError.invalidURL
         }
 
+        let effectiveBuvid: String = {
+            if let liveBuvid = creds.cookies["LIVE_BUVID"], !liveBuvid.isEmpty {
+                return liveBuvid
+            }
+            return buvid
+        }()
+
         let idJSON = "[\(parentAreaId),\(areaId),\(seqId),\(roomId)]"
-        let deviceJSON = Self.encodeJSONStringArray([buvid, deviceUUID])
+        let deviceJSON = Self.encodeJSONStringArray([effectiveBuvid, deviceUUID])
         let tsMs = Int64(Date().timeIntervalSince1970 * 1000)
 
         var params: [SignedQueryItem] = [
@@ -90,7 +97,7 @@ public struct LiveTraceService: Sendable {
                 areaId: areaId,
                 seqId: seqId,
                 roomId: roomId,
-                buvid: buvid,
+                buvid: effectiveBuvid,
                 uuid: deviceUUID,
                 ets: ets,
                 interval: interval,

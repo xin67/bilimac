@@ -1709,6 +1709,10 @@ final class LiveRoomDetailViewModel {
                     previous = result
                     seqId += 1
                     sleepSeconds = max(15, result.heartbeatInterval)
+                } else if seqId > 0 {
+                    // Re-initialize via x25Kn/E on next tick if ets/signature expired
+                    seqId = 0
+                    previous = nil
                 }
                 try? await Task.sleep(for: .seconds(sleepSeconds))
             }

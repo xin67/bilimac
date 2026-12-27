@@ -12,6 +12,7 @@ final class ArticleReaderViewModel {
     let client: BiliClient
     let settings: AppSettings?
     let articleService: ArticleService
+    let videoService: VideoService
     var seed: ArticleCardItem
     let toastCenter = BiliToastCenter()
 
@@ -32,6 +33,7 @@ final class ArticleReaderViewModel {
         self.settings = settings
         self.seed = seed
         self.articleService = ArticleService(client: client)
+        self.videoService = VideoService(client: client)
         self.commentsViewModel = CommentsViewModel(
             replyService: ReplyService(client: client),
             replyType: seed.commentType,
@@ -80,6 +82,15 @@ final class ArticleReaderViewModel {
             likeCount = loaded.likeCount
             isFavorited = loaded.isFavorited
             favoriteCount = loaded.favoriteCount
+
+            if settings?.reportPlaybackHistory ?? true {
+                let historyAid = loaded.cvId > 0 ? loaded.cvId : effectiveCommentOid
+                if historyAid > 0 {
+                    Task { [videoService] in
+                        try? await videoService.reportHistory(aid: historyAid, type: 5)
+                    }
+                }
+            }
 
             if loaded.commentType != commentsViewModel.replyType {
                 commentsViewModel = CommentsViewModel(

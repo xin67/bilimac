@@ -130,6 +130,30 @@ final class PlaybackMemoryStore {
         }
     }
 
+    func clearCidProgress(cid: Int64) {
+        guard cid > 0 else { return }
+        if cidProgress.removeValue(forKey: String(cid)) != nil,
+           let data = try? JSONEncoder().encode(cidProgress) {
+            defaults.set(data, forKey: cidKey)
+        }
+    }
+
+    func resetPgcEpisodeTime(seasonId: Int64, epId: Int64, cid: Int64) {
+        if seasonId > 0, let existing = pgcSeasons[String(seasonId)], existing.epId == epId {
+            pgcSeasons[String(seasonId)] = PgcSeasonPlaybackMemory(
+                epId: existing.epId,
+                cid: existing.cid,
+                sectionIndex: existing.sectionIndex,
+                timeSeconds: 0,
+                updatedAt: Date().timeIntervalSince1970
+            )
+            if let data = try? JSONEncoder().encode(pgcSeasons) {
+                defaults.set(data, forKey: pgcKey)
+            }
+        }
+        clearCidProgress(cid: cid)
+    }
+
     func lastCid(forBvid bvid: String) -> Int64? {
         guard !bvid.isEmpty else { return nil }
         return ugcPages[bvid]
@@ -302,6 +326,7 @@ final class VideoDetailViewModel {
     private var loadedDanmakuSegments: Set<Int64> = []
     private var inFlightDanmakuSegments: Set<Int64> = []
     private var nowPlayingToken: UUID?
+    @ObservationIgnored private var lifecycleObservers: [NSObjectProtocol] = []
     private var lastObservedTime: Double = 0
     private var lastNowPlayingPushUptime: TimeInterval = 0
     private var lastNowPlayingPlayingState: Bool?
@@ -494,6 +519,7 @@ final class VideoDetailViewModel {
         defer { isLoadingDetail = false }
 
         activateNowPlaying()
+        installLifecycleObserversIfNeeded()
         startSyncLoop()
 
         let resolvedBvid = BiliIdConverter.resolveBvid(bvid: seedItem.bvid, aid: seedItem.aid)
@@ -515,10 +541,16 @@ final class VideoDetailViewModel {
                 }
             }
             selectedPage = VideoPage(cid: seedItem.cid, page: 1, part: seedItem.title, duration: seedItem.duration)
-            triggerPlaybackLoad(cid: seedItem.cid, qn: preferredQuality, startTime: earlyResume)
+            triggerPlaybackLoad(cid: seedItem.cid, qn: preferredQuality, startTime: earlyResume, allowServerResume: true)
         }
 
         do {
+            let shouldCheckEarlyServerProgress = seedItem.epId == 0 && settings.autoResumePlayback && !resolvedBvid.isEmpty && seedItem.cid > 0
+            async let earlyServerProgressTask: VideoPlaybackProgress? = { [videoService] in
+                guard shouldCheckEarlyServerProgress else { return nil }
+                return try? await videoService.fetchPlaybackProgress(bvid: resolvedBvid, cid: seedItem.cid)
+            }()
+
             let fetched: VideoDetail
             if resolvedBvid.isEmpty && seedItem.aid <= 0 && seedItem.cid > 0 {
                 fetched = VideoDetail(
@@ -537,6 +569,7 @@ final class VideoDetailViewModel {
             } else {
                 fetched = try await videoService.fetchDetail(bvid: resolvedBvid, aid: seedItem.aid)
             }
+            let earlyServerProgress = await earlyServerProgressTask
             detail = fetched
             PlaybackQueueManager.shared.syncCurrent(bvid: fetched.bvid, aid: fetched.aid)
             var initialPage = (seedItem.cid > 0 ? fetched.pages.first(where: { $0.cid == seedItem.cid }) : nil)
@@ -548,9 +581,15 @@ final class VideoDetailViewModel {
                     duration: fetched.duration
                 )
 
-            if seedItem.cid == 0 && settings.autoResumePlayback && fetched.pages.count > 1 {
-                if let rememberedCid = PlaybackMemoryStore.shared.lastCid(forBvid: fetched.bvid),
-                   let matchedPage = fetched.pages.first(where: { $0.cid == rememberedCid }) {
+            let isDefaultFirstPart = seedItem.cid == 0 || seedItem.cid == fetched.pages.first?.cid
+            if isDefaultFirstPart && settings.autoResumePlayback && fetched.pages.count > 1 {
+                if let sp = earlyServerProgress,
+                   sp.lastPlayCid > 0,
+                   let matchedPage = fetched.pages.first(where: { $0.cid == sp.lastPlayCid }) {
+                    initialPage = matchedPage
+                    PlaybackMemoryStore.shared.saveUgcPage(bvid: fetched.bvid, cid: matchedPage.cid)
+                } else if let rememberedCid = PlaybackMemoryStore.shared.lastCid(forBvid: fetched.bvid),
+                          let matchedPage = fetched.pages.first(where: { $0.cid == rememberedCid }) {
                     initialPage = matchedPage
                 }
             }
@@ -559,18 +598,27 @@ final class VideoDetailViewModel {
             guard !Task.isCancelled else { return }
             if earlyStartedCid != initialPage.cid {
                 var resumeSeconds: Double = 0
-                if settings.autoResumePlayback,
-                   let local = PlaybackMemoryStore.shared.progress(forCid: initialPage.cid),
-                   local.timeSeconds >= 5 {
+                if settings.autoResumePlayback {
                     let maxValid = Double(max(0, initialPage.duration - 5))
-                    if maxValid == 0 || local.timeSeconds < maxValid {
+                    if let sp = earlyServerProgress,
+                       sp.lastPlayCid == initialPage.cid,
+                       sp.lastPlayTimeMs >= 5_000 {
+                        let serverSec = Double(sp.lastPlayTimeMs) / 1000.0
+                        if maxValid == 0 || serverSec < maxValid {
+                            resumeSeconds = serverSec
+                        }
+                    }
+                    if let local = PlaybackMemoryStore.shared.progress(forCid: initialPage.cid),
+                       local.timeSeconds >= 5,
+                       (maxValid == 0 || local.timeSeconds < maxValid),
+                       local.timeSeconds > resumeSeconds {
                         resumeSeconds = local.timeSeconds
+                    }
+                    if resumeSeconds >= 5 {
                         showResumeBanner(at: resumeSeconds)
                     }
                 }
-                // Server-side `last_play_time` is returned directly by `fetchPlayURL` (`streamInfo.lastPlayTimeMs`),
-                // eliminating a blocking `/x/player/wbi/v2` RTT before playback starts.
-                triggerPlaybackLoad(cid: initialPage.cid, qn: preferredQuality, startTime: resumeSeconds)
+                triggerPlaybackLoad(cid: initialPage.cid, qn: preferredQuality, startTime: resumeSeconds, allowServerResume: true)
             }
 
             async let relatedFetch: [VideoCardItem] = (try? await videoService.fetchRelated(bvid: fetched.bvid)) ?? []
@@ -611,7 +659,21 @@ final class VideoDetailViewModel {
     func selectPage(_ page: VideoPage) {
         guard selectedPage?.cid != page.cid else { return }
         persistCurrentProgressLocally()
-        Task { await reportHeartbeatIfEligible(playType: 2, force: true) }
+        let prevAid = detail?.aid ?? seedItem.aid
+        let prevCid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
+        let prevBvid = detail?.bvid ?? seedItem.bvid
+        let prevTime = Int(activeEngine.currentTime.rounded())
+        if settings.reportPlaybackHistory && prevCid > 0 && prevAid > 0 && prevTime > 0 {
+            Task { [videoService] in
+                try? await videoService.reportHeartbeat(
+                    aid: prevAid,
+                    cid: prevCid,
+                    playedTime: prevTime,
+                    playType: 2,
+                    bvid: prevBvid
+                )
+            }
+        }
         selectedPage = page
         if let bvid = detail?.bvid, !bvid.isEmpty {
             PlaybackMemoryStore.shared.saveUgcPage(bvid: bvid, cid: page.cid)
@@ -661,6 +723,7 @@ final class VideoDetailViewModel {
         resumedFromSeconds = nil
         errorMessage = nil
         activateNowPlaying()
+        installLifecycleObserversIfNeeded()
         startSyncLoop()
 
         let page = VideoPage(
@@ -1023,6 +1086,15 @@ final class VideoDetailViewModel {
             danmakuController.reset(to: clamped)
             lastObservedTime = clamped
             pushNowPlayingMetadata()
+            if clamped >= 5 {
+                persistCurrentProgressLocally(explicitTime: clamped)
+            } else {
+                clearLocalProgressForCurrentItem()
+            }
+            if clamped >= 1 {
+                let seekPlayType = isCurrentlyPlaying ? 0 : 3
+                Task { await reportHeartbeatIfEligible(playType: seekPlayType, force: true, explicitTime: clamped) }
+            }
             await ensureDanmakuLoaded(around: clamped)
         }
     }
@@ -1031,6 +1103,7 @@ final class VideoDetailViewModel {
         resumeBannerDismissTask?.cancel()
         resumeBannerDismissTask = nil
         resumedFromSeconds = nil
+        clearLocalProgressForCurrentItem()
         await seek(to: 0)
     }
 
@@ -1084,6 +1157,7 @@ final class VideoDetailViewModel {
 
     func toggleDanmaku() {
         isDanmakuEnabled.toggle()
+        settings.danmakuEnabled = isDanmakuEnabled
         if !isDanmakuEnabled {
             selectedDanmaku = nil
             danmakuController.reset(to: activeEngine.currentTime)
@@ -1370,6 +1444,11 @@ final class VideoDetailViewModel {
         toastDismissTask = nil
         resumeBannerDismissTask?.cancel()
         resumeBannerDismissTask = nil
+
+        for obs in lifecycleObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        lifecycleObservers.removeAll()
 
         if let token = nowPlayingToken {
             NowPlayingController.shared.deactivate(token: token)
@@ -1674,10 +1753,80 @@ final class VideoDetailViewModel {
         }
     }
 
-    private func persistCurrentProgressLocally(isCompleted: Bool = false) {
+    private func installLifecycleObserversIfNeeded() {
+        guard lifecycleObservers.isEmpty else { return }
+        let hideObs = NotificationCenter.default.addObserver(
+            forName: .biliMainWindowWillHide,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.isCurrentlyPlaying {
+                    self.activeEngine.pause()
+                }
+                self.persistCurrentProgressLocally()
+                Task { @MainActor [weak self] in
+                    await self?.reportHeartbeatIfEligible(playType: 2, force: true)
+                }
+            }
+        }
+        let terminateObs = NotificationCenter.default.addObserver(
+            forName: .biliAppWillTerminate,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.persistCurrentProgressLocally()
+                guard self.settings.reportPlaybackHistory else { return }
+                let finalTime = Int(self.activeEngine.currentTime.rounded())
+                let aid = self.detail?.aid ?? self.seedItem.aid
+                let cid = self.selectedPage?.cid ?? self.detail?.cid ?? self.seedItem.cid
+                let bvid = self.detail?.bvid ?? self.seedItem.bvid
+                let epId = self.seedItem.epId
+                let seasonId = self.seedItem.seasonId
+                let pgcType = self.pgcType
+                guard cid > 0, (aid > 0 || epId > 0), finalTime > 0 else { return }
+                let service = self.videoService
+                BiliAppTerminationCoordinator.shared.registerFlush {
+                    try? await service.reportHeartbeat(
+                        aid: aid,
+                        cid: cid,
+                        playedTime: finalTime,
+                        playType: 4,
+                        bvid: bvid,
+                        epId: epId,
+                        seasonId: seasonId,
+                        pgcType: pgcType
+                    )
+                }
+            }
+        }
+        lifecycleObservers = [hideObs, terminateObs]
+    }
+
+    private func clearLocalProgressForCurrentItem() {
         let cid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
         guard cid > 0 else { return }
-        let time = isCompleted ? 0 : activeEngine.currentTime
+        if seedItem.seasonId > 0 && seedItem.epId > 0 {
+            PlaybackMemoryStore.shared.resetPgcEpisodeTime(
+                seasonId: seedItem.seasonId,
+                epId: seedItem.epId,
+                cid: cid
+            )
+        } else {
+            PlaybackMemoryStore.shared.clearCidProgress(cid: cid)
+        }
+    }
+
+    private func persistCurrentProgressLocally(isCompleted: Bool = false, explicitTime: Double? = nil) {
+        let cid = selectedPage?.cid ?? detail?.cid ?? seedItem.cid
+        guard cid > 0 else { return }
+        let time = isCompleted ? 0 : (explicitTime ?? activeEngine.currentTime)
+        if !isCompleted && time < 5 {
+            return
+        }
         let duration = effectiveDuration
         if seedItem.seasonId > 0 && seedItem.epId > 0 {
             PlaybackMemoryStore.shared.savePgcEpisode(
@@ -1697,13 +1846,24 @@ final class VideoDetailViewModel {
         }
     }
 
-    private func reportHeartbeatIfEligible(playType: Int, force: Bool, isCompleted: Bool = false) async {
+    private func reportHeartbeatIfEligible(
+        playType: Int,
+        force: Bool,
+        isCompleted: Bool = false,
+        explicitTime: Double? = nil
+    ) async {
+        guard !isLoadingStream || explicitTime != nil || isCompleted else { return }
+        let rawTime = explicitTime ?? activeEngine.currentTime
+        let effectiveCompleted = isCompleted || (effectiveDuration > 10 && abs(effectiveDuration - rawTime) <= 1.0)
+        let reportedTime = effectiveCompleted ? -1 : Int(rawTime.rounded())
+        guard effectiveCompleted || reportedTime > 0 else { return }
+
         let now = ProcessInfo.processInfo.systemUptime
         if !force && now - lastHeartbeatReportUptime < 5.0 {
             return
         }
         lastHeartbeatReportUptime = now
-        persistCurrentProgressLocally(isCompleted: isCompleted)
+        persistCurrentProgressLocally(isCompleted: effectiveCompleted, explicitTime: explicitTime)
 
         guard settings.reportPlaybackHistory else { return }
         let aid = detail?.aid ?? seedItem.aid
@@ -1713,7 +1873,6 @@ final class VideoDetailViewModel {
         let seasonId = seedItem.seasonId
         guard cid > 0, (aid > 0 || epId > 0) else { return }
 
-        let reportedTime = isCompleted ? -1 : Int(activeEngine.currentTime.rounded())
         do {
             try await videoService.reportHeartbeat(
                 aid: aid,
@@ -1768,7 +1927,7 @@ final class VideoDetailViewModel {
         }
     }
 
-    private func triggerPlaybackLoad(cid: Int64, qn: Int, startTime: Double) {
+    private func triggerPlaybackLoad(cid: Int64, qn: Int, startTime: Double, allowServerResume: Bool = false) {
         playbackLoadGeneration &+= 1
         let gen = playbackLoadGeneration
         playbackLoadTask?.cancel()
@@ -1776,7 +1935,13 @@ final class VideoDetailViewModel {
 
         playbackLoadTask = Task { [weak self] in
             guard let self else { return }
-            await self.loadPlaybackStream(cid: cid, qn: qn, startTime: startTime, generation: gen)
+            await self.loadPlaybackStream(
+                cid: cid,
+                qn: qn,
+                startTime: startTime,
+                generation: gen,
+                allowServerResume: allowServerResume
+            )
         }
     }
 
@@ -1817,7 +1982,13 @@ final class VideoDetailViewModel {
         hasHandledPlaybackEnd = false
     }
 
-    private func loadPlaybackStream(cid: Int64, qn: Int, startTime: Double, generation: UInt64) async {
+    private func loadPlaybackStream(
+        cid: Int64,
+        qn: Int,
+        startTime: Double,
+        generation: UInt64,
+        allowServerResume: Bool = false
+    ) async {
         guard cid > 0 else { return }
         isLoadingStream = true
         errorMessage = nil
@@ -1886,6 +2057,12 @@ final class VideoDetailViewModel {
         }
 
         do {
+            let shouldFetchServerProgress = allowServerResume && seedItem.epId == 0 && settings.autoResumePlayback && !bvid.isEmpty
+            async let serverProgressTask: VideoPlaybackProgress? = { [videoService] in
+                guard shouldFetchServerProgress else { return nil }
+                return try? await videoService.fetchPlaybackProgress(bvid: bvid, cid: cid)
+            }()
+
             let streamInfo = try await videoService.fetchPlayURL(
                 bvid: bvid,
                 cid: cid,
@@ -1895,7 +2072,30 @@ final class VideoDetailViewModel {
                 seasonId: seedItem.seasonId,
                 aid: aid
             )
+            let serverProgress = await serverProgressTask
             guard !Task.isCancelled, playbackLoadGeneration == generation else { return }
+
+            let isDefaultFirstPart = seedItem.cid == 0 || seedItem.cid == detail?.pages.first?.cid
+            if allowServerResume,
+               seedItem.epId == 0,
+               isDefaultFirstPart,
+               settings.autoResumePlayback,
+               let sp = serverProgress,
+               sp.lastPlayCid > 0,
+               sp.lastPlayCid != cid,
+               let matchedPage = detail?.pages.first(where: { $0.cid == sp.lastPlayCid }) {
+                selectedPage = matchedPage
+                PlaybackMemoryStore.shared.saveUgcPage(bvid: bvid, cid: matchedPage.cid)
+                var resumeSec = sp.lastPlayTimeMs >= 5_000 ? Double(sp.lastPlayTimeMs) / 1000.0 : 0
+                if matchedPage.duration > 15 && resumeSec >= Double(matchedPage.duration - 5) {
+                    resumeSec = 0
+                }
+                if resumeSec >= 5 {
+                    showResumeBanner(at: resumeSec)
+                }
+                triggerPlaybackLoad(cid: matchedPage.cid, qn: qn, startTime: resumeSec)
+                return
+            }
 
             playStreamInfo = streamInfo
             updateQualityOptions(from: streamInfo, preferredQN: qn)
@@ -1942,9 +2142,30 @@ final class VideoDetailViewModel {
             }
 
             let effectiveStartTime: Double = {
-                if startTime > 0 { return startTime }
-                if settings.autoResumePlayback && streamInfo.lastPlayTimeMs >= 5_000 {
-                    let streamResume = Double(streamInfo.lastPlayTimeMs) / 1000.0
+                let serverResumeMs: Int64 = {
+                    if streamInfo.lastPlayTimeMs >= 5_000 {
+                        return streamInfo.lastPlayTimeMs
+                    }
+                    if let sp = serverProgress,
+                       sp.lastPlayTimeMs >= 5_000,
+                       (sp.lastPlayCid == 0 || sp.lastPlayCid == cid) {
+                        return sp.lastPlayTimeMs
+                    }
+                    return 0
+                }()
+                if startTime > 0 {
+                    if allowServerResume && settings.autoResumePlayback && serverResumeMs >= 5_000 {
+                        let serverSec = Double(serverResumeMs) / 1000.0
+                        if serverSec > startTime + 10,
+                           (knownVideoDuration <= 0 || serverSec < knownVideoDuration - 5) {
+                            showResumeBanner(at: serverSec)
+                            return serverSec
+                        }
+                    }
+                    return startTime
+                }
+                if settings.autoResumePlayback && serverResumeMs >= 5_000 {
+                    let streamResume = Double(serverResumeMs) / 1000.0
                     if knownVideoDuration <= 0 || streamResume < knownVideoDuration - 5 {
                         showResumeBanner(at: streamResume)
                         return streamResume
@@ -2168,14 +2389,45 @@ final class VideoDetailViewModel {
     func selectSubtitleTrack(_ track: SubtitleTrack?) {
         selectedSubtitleTrack = track
         guard let track else {
+            settings.autoEnableSubtitle = false
             subtitleCues = []
+            secondarySubtitleTrack = nil
+            secondarySubtitleCues = []
             return
+        }
+        settings.autoEnableSubtitle = true
+        if track.id != "local" && !track.lan.isEmpty {
+            settings.subtitleLanguagePreference = track.lan
         }
         Task { [weak self] in
             guard let self else { return }
             if let cues = try? await playerExtrasService.fetchSubtitleCues(urlString: track.subtitleURL) {
                 subtitleCues = cues
             }
+        }
+        if settings.subtitleBilingualEnabled {
+            if secondarySubtitleTrack == nil || secondarySubtitleTrack?.id == track.id {
+                if let fallback = subtitleTracks.first(where: { $0.id != track.id }) {
+                    selectSecondarySubtitleTrack(fallback)
+                } else {
+                    secondarySubtitleTrack = nil
+                    secondarySubtitleCues = []
+                }
+            }
+        }
+    }
+
+    func setSubtitleBilingualEnabled(_ enabled: Bool) {
+        settings.subtitleBilingualEnabled = enabled
+        if enabled {
+            if secondarySubtitleTrack == nil,
+               let primary = selectedSubtitleTrack,
+               let second = subtitleTracks.first(where: { $0.id != primary.id }) {
+                selectSecondarySubtitleTrack(second)
+            }
+        } else {
+            secondarySubtitleTrack = nil
+            secondarySubtitleCues = []
         }
     }
 
@@ -2185,6 +2437,7 @@ final class VideoDetailViewModel {
             secondarySubtitleCues = []
             return
         }
+        settings.subtitleBilingualEnabled = true
         Task { [weak self] in
             guard let self else { return }
             if let cues = try? await playerExtrasService.fetchSubtitleCues(urlString: track.subtitleURL) {

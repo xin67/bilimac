@@ -36,7 +36,7 @@ BiliMac/
 ├── .antigravityignore              # Antigravity 上下文隔离配置
 ├── Package.swift                   # 根聚合包（声明 BiliMacApp 与本地包依赖）
 ├── App/                            # BiliMacApp 源码（入口、导航、多窗口路由与页面）
-│   ├── BiliMacApp.swift            # SwiftUI 入口、前台激活、多窗口 Scene、PlaylistPlayerView 队列连播与 Settings 场景
+│   ├── BiliMacApp.swift            # SwiftUI 入口、前台激活、多窗口 Scene、托盘隐藏与退出心跳协调（BiliAppTerminationCoordinator）、PlaylistPlayerView 与 Settings 场景
 │   ├── AppSettings.swift           # 偏好设置模型（UserDefaults 持久化与 WebDAV JSON 快照导出/恢复）
 │   ├── SettingsView.swift          # 原生 macOS Settings 窗口（⌘,，支持设置搜索、播放/弹幕/空降助手/WebDAV 云同步）
 │   ├── PlaybackCommands.swift      # 播放菜单栏与 @FocusedValue 焦点安全桌面快捷键
@@ -45,7 +45,7 @@ BiliMac/
 │   ├── FeedViews.swift             # 推荐流（不感兴趣过滤）、热门多分区与搜索（视频/番剧/专栏/UP 主）
 │   ├── PgcViews.swift              # 番剧影视发现索引、个人追番/追剧列表与选集详情页
 │   ├── LiveViews.swift             # 直播广场（推荐/关注/分区/搜索）与原生 AVPlayer HLS + WebSocket 实时弹幕/SC 直播间
-│   ├── ArticleAudioViews.swift     # 专栏文章原生阅读页（含专栏评论区）与音频专区（热门音频/au直达/AVPlayer播放）
+│   ├── ArticleAudioViews.swift     # 专栏文章原生阅读页（含专栏评论区与阅读历史上报）与音频专区（热门音频/au直达/AVPlayer播放）
 │   ├── DownloadCastViews.swift     # 离线缓存管理器、缓存列表与本地播放、Apple AirPlay 与局域网 DLNA 投屏弹窗
 │   ├── AccountToolsViews.swift     # 账号中心（关注/粉丝/勋章墙/硬币经验/登录日志）与视频二维码分享海报导出面板
 │   ├── DynamicFeedView.swift       # 关注动态时间线（全部/视频/专栏）、动态详情评论页、发布与转发动态
@@ -58,7 +58,7 @@ BiliMac/
 │   ├── VideoshotPreviewView.swift  # 缩略图雪碧图缓存裁剪器、Clear Glass 预览浮层与带空降标记的交互进度条
 │   ├── LiquidGlassPlayerOverlay.swift # macOS 26/27 Clear Glass 播放器 HUD（GlassEffectContainer 统一驱动、时间轴微组件隔离与液态形变）
 │   ├── PlayerMoreSettingsSheet.swift  # 播放器高级设置、弹幕列表/设置、字幕样式与播放地址检查弹窗（原生半透明玻璃材质）
-│   ├── VideoDetailView.swift       # 视频详情（原生 .inspector 右侧栏）、DASH 选流、libmpv 真渲染、记忆播放、字幕/AI总结/看点/弹幕发评、纯音频与截图
+│   ├── VideoDetailView.swift       # 视频详情（原生 .inspector 右侧栏）、DASH 选流、libmpv 真渲染、跨端云端/本地记忆播放与心跳、弹幕/字幕持久化、AI总结/看点/弹幕发评、纯音频与截图
 │   ├── AccountSecurityViews.swift  # 多账号角色管理、RSA 密码/短信登录、黑名单、登录设备、空间隐私与关注分组管理视图（M12）
 │   ├── PlayerBatch2Views.swift     # SponsorBlock 提交投票、云端弹幕屏蔽同步、视频笔记、PGC 长短评与原图保存面板（M13）
 │   ├── Batch3Views.swift           # 富媒体动态创作（9图BFS/话题/投票/预约/定时）、话题广场、文集连读、BGM 音乐与电竞赛事面板（M14）
@@ -107,11 +107,12 @@ BiliMac/
 │   │   │   ├── PlayerExtrasModels.swift # CC/AI 字幕轨与条目、章节看点与 AI 视频总结模型
 │   │   │   ├── PlayerExtrasService.swift # /x/player/wbi/v2 字幕与看点、字幕文件及 AI 总结拉取服务
 │   │   │   ├── LiveModels.swift        # 直播间卡片、详情、画质、分区、实时弹幕与 SC 模型
-│   │   │   ├── LiveService.swift       # 直播推荐/关注/分区/搜索、房间流、弹幕服务器与发弹幕服务
+│   │   │   ├── LiveService.swift       # 直播推荐/关注/分区/搜索、房间流、进房历史上报（roomEntryAction）、弹幕服务器与发弹幕服务
+│   │   │   ├── LiveTraceService.swift  # 直播间在线心跳服务（x25Kn/E 与 x25Kn/X，优先 LIVE_BUVID 与迭代 HMAC 签名）
 │   │   │   ├── LiveDanmakuClient.swift # 原生 WebSocket + zlib/brotli 直播实时弹幕与 SC 客户端
 │   │   │   ├── MessageModels.swift     # 未读汇总、系统通知、私信会话与聊天消息模型
 │   │   │   ├── MessageService.swift    # 消息未读、回复/@/赞通知流、私信会话拉取与发送服务
-│   │   │   ├── VideoService.swift      # 视频详情、相关推荐、DASH PlayURL、点赞/投币/三连、续播进度、心跳上报与缩略图
+│   │   │   ├── VideoService.swift      # 视频详情、相关推荐、DASH PlayURL、点赞/投币/三连、云端续播进度（.heartbeat）、心跳与浏览历史上报（/x/v2/history/report）及缩略图
 │   │   │   ├── ReplyService.swift      # 评论列表、楼中楼、发评/点赞/删评、表情包面板与 gRPC 通道
 │   │   │   ├── SpaceModels.swift       # UP 主空间路由、资料、投稿排序、合集/系列、关注分组与关系操作模型
 │   │   │   ├── SpaceService.swift      # UP 主资料、投稿、合集列表、最近投币、空间动态、关注分组与拉黑服务

@@ -1225,13 +1225,15 @@ public struct LiveService: Sendable {
             throw BiliAPIError.invalidURL
         }
         let body = "room_id=\(roomId)&platform=pc"
+        let liveWebOrigin = BiliHost.live.replacingOccurrences(of: "api.", with: "")
         let _: BiliEnvelope<EmptyResponseData> = try await client.sendEnvelope(
             url: url,
             method: .post,
             queryItems: [SignedQueryItem(name: "csrf", value: creds.csrf)],
             headers: [
                 "Content-Type": "application/x-www-form-urlencoded",
-                "Referer": "\(BiliHost.live)/\(roomId)",
+                "Origin": liveWebOrigin,
+                "Referer": "\(liveWebOrigin)/\(roomId)",
             ],
             body: Data(body.utf8),
             role: .heartbeat,

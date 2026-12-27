@@ -216,3 +216,33 @@ Build complete! (3.80秒)
 
 ## 问题 / 阻塞点（如有）
 - 无（全部 4 道门禁一次通过，零错误、零 Swift 6 并发警告，未修改 M1 黄金测试向量，未执行任何 `git commit` 或 `git push`）。
+
+---
+
+## 增量维护记录：2026-12-27 心跳上报、播放记忆与弹幕/字幕持久化修复（对照 PiliPlus-2.2.1）
+
+### 改动文件
+- `Packages/BiliAPI/Sources/BiliAPI/VideoService.swift`
+- `Packages/BiliAPI/Sources/BiliAPI/LiveService.swift`
+- `Packages/BiliAPI/Sources/BiliAPI/LiveTraceService.swift`
+- `App/BiliMacApp.swift`
+- `App/ArticleAudioViews.swift`
+- `App/LiveViews.swift`
+- `App/PlayerMoreSettingsSheet.swift`
+- `App/VideoDetailView.swift`
+
+### 关键修复内容
+1. **视频/番剧心跳与云端续播（对齐 PiliPlus）**：
+   - `VideoService.fetchPlaybackProgress` 改用 `.heartbeat` 账号角色；`reportHeartbeat` 仅在 PGC 且 `pgcType > 0` 时附带 `sub_type`。
+   - `VideoDetailView` 新增 `allowServerResume` 并行云端进度同步：多 P 默认入口优先按云端 `last_play_cid` 切分 P，跨端云端进度领先本地 `> 10s` 自动更新断点；修复切分 P 异步竞态与起播 `0s` 覆盖；拖动进度条后立即落盘并上报心跳；点击“从头播放”或手动拖回 `< 5s` 清零本地进度。
+   - `BiliMacApp` 新增 `biliMainWindowWillHide` 与 `applicationShouldTerminate` + `BiliAppTerminationCoordinator`，关窗隐藏到托盘时自动暂停并上报 `play_type=2`，退出应用前同步落盘并限时 450ms 完成最终心跳（`play_type=4`）。
+2. **直播间与专栏历史上报补齐**：
+   - 修复 `LiveService.reportRoomEntry` 的 `Origin` / `Referer` 为直播主站域名；`LiveTraceService` 优先使用 `LIVE_BUVID` Cookie，`LiveViews` 心跳失败时自动重置 `seqId` 重新握手 `x25Kn/E`。
+   - 新增 `VideoService.reportHistory(aid:type:)`（`/x/v2/history/report`），在 `ArticleReaderViewModel.load()` 加载成功后按 `type=5` 上报专栏阅读历史。
+3. **视频播放页弹幕与字幕设置持久化**：
+   - `toggleDanmaku()` 实时回写 `settings.danmakuEnabled`。
+   - `selectSubtitleTrack(_:)` 持久化 `settings.autoEnableSubtitle` 与 `settings.subtitleLanguagePreference`；新增 `setSubtitleBilingualEnabled(_:)` 使双语字幕开关持久化并立即生效。
+
+### 验证结果
+- `swift build --disable-sandbox`：通过（0 错误，无新增并发警告）。
+- `./Scripts/package_app.sh`：Release 打包通过，生成 `dist/BiliMac.app`（18 MB），`Assets.car` 完整，`codesign --verify --deep --strict` 校验通过。
