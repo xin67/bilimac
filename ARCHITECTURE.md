@@ -143,7 +143,7 @@ BiliMac/
 │   │   │   ├── AVPlayerEngine.swift    # 主力 AVPlayer 内核（DashBridge / 周期观察 / shutdown）
 │   │   │   ├── MPVLibraryLoader.swift  # 运行时 dlopen/dlsym 探测 libmpv（零编译期硬链接）
 │   │   │   ├── MPVPlaybackEngine.swift # libmpv 播放内核实现、wid 宿主绑定与外挂字幕支持
-│   │   │   ├── MPVVideoPlayerView.swift # NSViewRepresentable + CAMetalLayer 宿主视图
+│   │   │   ├── MPVVideoPlayerView.swift # NSViewRepresentable + IOSurface 三缓冲离屏渲染宿主视图（glFinish 同步与按需重绘，防杜比/HDR 闪屏）
 │   │   │   ├── BiliVideoPlayerView.swift # NSViewRepresentable 封装 AVKit.AVPlayerView
 │   │   │   ├── DanmakuEngine.swift     # 弹幕轨道防碰撞调度器、固定弹幕生命周期与 Seek 重置
 │   │   │   ├── DanmakuOverlayView.swift # TimelineView + Canvas 零事件遮挡弹幕叠加层（系统字体）

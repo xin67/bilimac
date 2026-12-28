@@ -94,6 +94,7 @@ private final class MPVOffscreenRenderer: @unchecked Sendable {
     private var targetWidth: Int = 1920
     private var targetHeight: Int = 1080
     private var renderPending = false
+    private var forceRenderPending = false
     private var isDetaching = false
 
     private let onSurfaceReady: @Sendable (SendableIOSurfaceBox) -> Void
@@ -117,7 +118,7 @@ private final class MPVOffscreenRenderer: @unchecked Sendable {
         stateLock.unlock()
 
         if changed && active {
-            scheduleFrameRender()
+            scheduleFrameRender(force: true)
         }
     }
 
@@ -186,7 +187,7 @@ private final class MPVOffscreenRenderer: @unchecked Sendable {
             )
         }
 
-        scheduleFrameRender()
+        scheduleFrameRender(force: true)
     }
 
     func detachRenderContext() {
@@ -206,6 +207,7 @@ private final class MPVOffscreenRenderer: @unchecked Sendable {
             libraryRef = nil
             callbackBox = nil
             renderPending = false
+            forceRenderPending = false
             stateLock.unlock()
 
             boxToRelease?.invalidate()
@@ -232,9 +234,16 @@ private final class MPVOffscreenRenderer: @unchecked Sendable {
         }
     }
 
-    func scheduleFrameRender() {
+    func scheduleFrameRender(force: Bool = false) {
         stateLock.lock()
-        if isDetaching || renderPending || renderContextRef == nil {
+        if isDetaching || renderContextRef == nil {
+            stateLock.unlock()
+            return
+        }
+        if force {
+            forceRenderPending = true
+        }
+        if renderPending {
             stateLock.unlock()
             return
         }
@@ -249,6 +258,8 @@ private final class MPVOffscreenRenderer: @unchecked Sendable {
     private func renderNextFrameOnQueue() {
         stateLock.lock()
         renderPending = false
+        let shouldForce = forceRenderPending
+        forceRenderPending = false
         guard !isDetaching,
               let renderCtx = renderContextRef,
               let lib = libraryRef,
@@ -265,7 +276,10 @@ private final class MPVOffscreenRenderer: @unchecked Sendable {
         CGLSetCurrentContext(cglCtx)
         defer { CGLSetCurrentContext(nil) }
 
-        _ = lib.mpvRenderContextUpdate?(renderCtx)
+        let updateFlags = lib.mpvRenderContextUpdate?(renderCtx) ?? 0
+        guard (updateFlags & 1) != 0 || shouldForce else {
+            return
+        }
 
         guard ensureSlotsLocked(width: width, height: height), !slots.isEmpty else {
             return
@@ -315,7 +329,7 @@ private final class MPVOffscreenRenderer: @unchecked Sendable {
         }
 
         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
-        glFlush()
+        glFinish()
 
         onSurfaceReady(SendableIOSurfaceBox(surface: slot.surface))
     }
@@ -363,9 +377,9 @@ private final class MPVOffscreenRenderer: @unchecked Sendable {
         guard let cglCtx = cglContext else { return false }
 
         var created: [RenderSlot] = []
-        created.reserveCapacity(2)
+        created.reserveCapacity(3)
 
-        for _ in 0..<2 {
+        for _ in 0..<3 {
             let props: [CFString: Any] = [
                 kIOSurfaceWidth: width,
                 kIOSurfaceHeight: height,
@@ -484,7 +498,7 @@ public final class MPVMetalHostNSView: NSView {
             displayLayer.contents = latestSurface
             CATransaction.commit()
         }
-        renderer?.scheduleFrameRender()
+        renderer?.scheduleFrameRender(force: true)
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
@@ -524,7 +538,7 @@ public final class MPVMetalHostNSView: NSView {
             displayLayer.contents = latestSurface
             CATransaction.commit()
         }
-        renderer?.scheduleFrameRender()
+        renderer?.scheduleFrameRender(force: true)
     }
 
     private func configureBacking() {
@@ -579,16 +593,21 @@ public final class MPVRenderContainerNSView: NSView {
     }
 
     public func mount(_ renderView: MPVMetalHostNSView) {
+        var needsRedraw = false
         if renderView.superview !== self {
             renderView.removeFromSuperview()
             renderView.translatesAutoresizingMaskIntoConstraints = true
             renderView.autoresizingMask = [.width, .height]
             renderView.frame = bounds
             addSubview(renderView)
+            needsRedraw = true
         } else if renderView.frame != bounds {
             renderView.frame = bounds
+            needsRedraw = true
         }
-        renderView.requestRedraw()
+        if needsRedraw {
+            renderView.requestRedraw()
+        }
     }
 
     public override func viewDidMoveToWindow() {
@@ -606,8 +625,8 @@ public final class MPVRenderContainerNSView: NSView {
         for subview in subviews where subview is MPVMetalHostNSView {
             if subview.frame != bounds {
                 subview.frame = bounds
+                (subview as? MPVMetalHostNSView)?.requestRedraw()
             }
-            (subview as? MPVMetalHostNSView)?.requestRedraw()
         }
     }
 }

@@ -365,6 +365,8 @@ private struct MainWindowBehaviorConfigurator: NSViewRepresentable {
     final class Coordinator {
         let proxy = MainWindowDelegateProxy()
         weak var attachedWindow: NSWindow?
+        var lastPureBlackTheme: Bool?
+        var lastAppearanceMode: AppAppearanceMode?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -378,8 +380,14 @@ private struct MainWindowBehaviorConfigurator: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        let coordinator = context.coordinator
+        if coordinator.attachedWindow === nsView.window,
+           coordinator.lastPureBlackTheme == pureBlackTheme,
+           coordinator.lastAppearanceMode == appearanceMode {
+            return
+        }
         DispatchQueue.main.async { [weak nsView] in
-            configure(window: nsView?.window, coordinator: context.coordinator)
+            configure(window: nsView?.window, coordinator: coordinator)
         }
     }
 
@@ -393,8 +401,13 @@ private struct MainWindowBehaviorConfigurator: NSViewRepresentable {
             }
             coordinator.attachedWindow = window
         }
+        coordinator.lastPureBlackTheme = pureBlackTheme
+        coordinator.lastAppearanceMode = appearanceMode
         let isDark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        window.backgroundColor = (pureBlackTheme && isDark) ? .black : .windowBackgroundColor
+        let desiredBG: NSColor = (pureBlackTheme && isDark) ? .black : .windowBackgroundColor
+        if window.backgroundColor != desiredBG {
+            window.backgroundColor = desiredBG
+        }
         BiliOverlayScrollerEnforcer.enforce(in: window)
     }
 }
@@ -555,7 +568,7 @@ private struct ContentView: View {
     private struct AudioDeepLinkDestination: Identifiable { let id: Int64 }
 
     @State private var isBootstrapReady = false
-    @State private var lastSectionChangeAt: Date = .distantPast
+    @State private var sidebarTapTracker = SidebarTapTracker()
     @State private var unreadDynamicCount = 0
     @State private var unreadMessageSummary = MessageUnreadSummary()
     @State private var webSheetDestination: WebSheetDestination?
@@ -778,7 +791,7 @@ private struct ContentView: View {
             handleDeepLink(url)
         }
         .onChange(of: selectedSection) { _, newSection in
-            lastSectionChangeAt = Date()
+            sidebarTapTracker.lastSectionChangeAt = Date()
             navigationPath = NavigationPath()
             if newSection == .dynamic {
                 unreadDynamicCount = 0
@@ -925,7 +938,7 @@ private struct ContentView: View {
     private func handleSidebarTap(_ section: SidebarSection) {
         guard selectedSection == section else { return }
         // 刚通过点击切换过来的首次选中事件不触发重载，仅再次点击当前已选侧边栏项时才回到顶部或刷新
-        guard Date().timeIntervalSince(lastSectionChangeAt) >= 0.35 else { return }
+        guard Date().timeIntervalSince(sidebarTapTracker.lastSectionChangeAt) >= 0.35 else { return }
         if !navigationPath.isEmpty {
             navigationPath = NavigationPath()
             return
@@ -955,74 +968,25 @@ private struct ContentView: View {
         }
     }
 
-    @ViewBuilder
     private func sidebarRow(for section: SidebarSection) -> some View {
-        Group {
-            if settings.hideSidebarLabels {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: section.symbolName)
-                        .font(.system(size: 15, weight: .medium))
-                        .frame(maxWidth: .infinity, minHeight: 24)
-                    if section == .dynamic && unreadDynamicCount > 0 && settings.dynamicBadgeMode != .hidden {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: 7, height: 7)
-                            .offset(x: -4, y: 1)
-                    } else if section == .messages && computedMessageUnreadCount > 0 && settings.messageBadgeMode != .hidden {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: 7, height: 7)
-                            .offset(x: -4, y: 1)
-                    }
-                }
-                .help(section.rawValue)
-                .accessibilityLabel(section.rawValue)
-            } else {
-                HStack(spacing: 8) {
-                    Label {
-                        Text(section.rawValue)
-                            .biliFont(.rowTitle)
-                            .lineLimit(1)
-                    } icon: {
-                        Image(systemName: section.symbolName)
-                    }
-                    Spacer(minLength: 4)
-                    if section == .dynamic {
-                        sidebarUnreadBadge(count: unreadDynamicCount, mode: settings.dynamicBadgeMode)
-                    } else if section == .messages {
-                        sidebarUnreadBadge(count: computedMessageUnreadCount, mode: settings.messageBadgeMode)
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                handleSidebarTap(section)
-            }
+        let badgeCount: Int = {
+            if section == .dynamic { return unreadDynamicCount }
+            if section == .messages { return computedMessageUnreadCount }
+            return 0
+        }()
+        let badgeMode: UnreadBadgeMode = {
+            if section == .dynamic { return settings.dynamicBadgeMode }
+            if section == .messages { return settings.messageBadgeMode }
+            return .hidden
+        }()
+        return SidebarRowView(
+            section: section,
+            isSelected: selectedSection == section,
+            compact: settings.hideSidebarLabels,
+            badgeCount: badgeCount,
+            badgeMode: badgeMode,
+            onTapSelected: { handleSidebarTap(section) }
         )
-    }
-
-    @ViewBuilder
-    private func sidebarUnreadBadge(count: Int, mode: UnreadBadgeMode) -> some View {
-        if count > 0 {
-            switch mode {
-            case .hidden:
-                EmptyView()
-            case .dot:
-                Circle()
-                    .fill(Color.red)
-                    .frame(width: 7, height: 7)
-            case .number:
-                Text(count > 99 ? "99+" : "\(count)")
-                    .biliFont(.badge)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(Color.red, in: Capsule())
-            }
-        }
     }
 
     @ViewBuilder
@@ -1167,6 +1131,89 @@ private struct ContentView: View {
             }
         }
         .navigationTitle(activeSection.rawValue)
+    }
+}
+
+@MainActor
+private final class SidebarTapTracker {
+    var lastSectionChangeAt: Date = .distantPast
+}
+
+private struct SidebarRowView: View {
+    let section: SidebarSection
+    let isSelected: Bool
+    let compact: Bool
+    let badgeCount: Int
+    let badgeMode: UnreadBadgeMode
+    let onTapSelected: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Group {
+            if compact {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: section.symbolName)
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                    if badgeCount > 0 && badgeMode != .hidden {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 7, height: 7)
+                            .offset(x: -4, y: 1)
+                    }
+                }
+                .help(section.rawValue)
+                .accessibilityLabel(section.rawValue)
+            } else {
+                HStack(spacing: 8) {
+                    Label {
+                        Text(section.rawValue)
+                            .biliFont(.rowTitle)
+                            .lineLimit(1)
+                    } icon: {
+                        Image(systemName: section.symbolName)
+                    }
+                    Spacer(minLength: 4)
+                    if badgeCount > 0 {
+                        switch badgeMode {
+                        case .hidden:
+                            EmptyView()
+                        case .dot:
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 7, height: 7)
+                        case .number:
+                            Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
+                                .biliFont(.badge)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Color.red, in: Capsule())
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, compact ? 4 : 6)
+        .padding(.vertical, 4)
+        .background {
+            if !isSelected && isHovered {
+                RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous)
+                    .fill(BiliPalette.subtleFillHover)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: BiliRadius.control, style: .continuous))
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                onTapSelected()
+            }
+        )
     }
 }
 

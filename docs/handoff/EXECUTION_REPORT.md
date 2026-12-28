@@ -246,3 +246,24 @@ Build complete! (3.80秒)
 ### 验证结果
 - `swift build --disable-sandbox`：通过（0 错误，无新增并发警告）。
 - `./Scripts/package_app.sh`：Release 打包通过，生成 `dist/BiliMac.app`（18 MB），`Assets.car` 完整，`codesign --verify --deep --strict` 校验通过。
+
+---
+
+## 增量维护记录：2026-12-28 杜比/HDR 播放闪屏修复与侧边栏重载闪烁/悬停交互优化
+
+### 改动文件
+- `Packages/BiliMedia/Sources/BiliMedia/MPVVideoPlayerView.swift`
+- `App/BiliMacApp.swift`
+
+### 关键修复内容
+1. **杜比视界 / HDR 播放单帧闪屏修复（`MPVVideoPlayerView.swift`）**：
+   - 将离屏 `IOSurface` 缓冲槽从双缓冲（2 槽）升级为三缓冲（3 槽），避免 WindowServer 合成上一帧期间被下一帧提前覆写。
+   - 渲染提交前由 `glFlush()` 改为 `glFinish()`，确保高负载杜比/HDR 色调映射着色器完全落入 `IOSurface` 后再交给 `CALayer.contents`。
+   - 校验 `mpv_render_context_update` 返回标志位（仅在存在新帧或显式尺寸/重挂强制重绘时渲染并轮换槽位），并收敛 `MPVRenderContainerNSView.mount` / `layout` 的冗余 `requestRedraw()` 调用。
+2. **侧边栏重载闪烁消除与模块悬停交互（`BiliMacApp.swift`）**：
+   - 将 `lastSectionChangeAt` 从 `@State` 改为非响应式 `SidebarTapTracker`，避免切换或重载侧边栏时触发 `ContentView` 与 `List` 二次重绘闪烁；同时在 `MainWindowBehaviorConfigurator` 缓存窗口外观配置，避免无关设置变更重复刷新窗口背景。
+   - 抽出状态隔离的 `SidebarRowView`，为每个侧边栏模块增加独立的鼠标悬停高亮胶囊交互（未选中态悬停显示 `BiliPalette.subtleFillHover` 圆角背景与轻量过渡动画，不触发整栏重绘）。
+
+### 验证结果
+- `swift build --disable-sandbox`：通过（0 错误，`Build complete! (14.37s)`）。
+- `./Scripts/package_app.sh`：Release 打包通过，生成 `dist/BiliMac.app`（18 MB），`Assets.car`（1.6 MB）完整，`codesign --verify --deep --strict` 校验通过。
