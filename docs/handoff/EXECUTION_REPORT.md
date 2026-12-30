@@ -267,3 +267,18 @@ Build complete! (3.80秒)
 ### 验证结果
 - `swift build --disable-sandbox`：通过（0 错误，`Build complete! (14.37s)`）。
 - `./Scripts/package_app.sh`：Release 打包通过，生成 `dist/BiliMac.app`（18 MB），`Assets.car`（1.6 MB）完整，`codesign --verify --deep --strict` 校验通过。
+
+---
+
+## 增量维护记录：2026-12-29 移除侧边栏自定义鼠标悬停交互
+
+### 改动文件
+- `App/BiliMacApp.swift`
+
+### 关键修复内容
+- 移除 `SidebarRowView` 及自定义的侧边栏 `.onHover` 高亮胶囊背景与额外内边距，恢复原生 `List(selection:)` 侧边栏行布局与间距。
+- 保留 `SidebarTapTracker` 与 `MainWindowBehaviorConfigurator` 外观缓存，维持侧边栏重载防闪烁修复与再次点击已选模块刷新逻辑。
+
+### 验证结果
+- `swift build --disable-sandbox`：通过（0 错误，`Build complete! (14.61s)`）。
+- `./Scripts/package_app.sh`：Release 打包通过，生成 `dist/BiliMac.app`（18 MB），`Assets.car`（1.6 MB）完整，`codesign --verify --deep --strict` 校验通过。
